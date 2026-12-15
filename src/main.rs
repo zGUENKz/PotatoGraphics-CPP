@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 mod launcher;
 
-const VERSION: &str = "0.5.1";
+const VERSION: &str = "0.5.2";
 const NVAPI_OK: i32 = 0;
 
 #[cfg(windows)]
