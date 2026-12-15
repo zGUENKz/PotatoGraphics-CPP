@@ -47,7 +47,7 @@ mod nvapi {
                 if !module.is_null() { break; }
             }
             if module.is_null() { return Err("NVIDIA NVAPI DLL not found. Install/update the NVIDIA driver.".into()); }
-            let query_ptr = GetProcAddress(module, b"NvAPI_QueryInterface\0".as_ptr() as *const i8);
+            let query_ptr = GetProcAddress(module, b"nvapi_QueryInterface\0".as_ptr() as *const i8);
             if query_ptr.is_null() {
                 FreeLibrary(module);
                 return Err("NvAPI_QueryInterface export not found.".into());
