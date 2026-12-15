@@ -201,7 +201,7 @@ mod nvapi {
                     (0x00638E8Fu32,0u32,"Driver Controlled LOD Bias"),
                     (0x00738E8Fu32,lod_value,"Texture filtering - LOD Bias"),
                 ];
-                println!("\\nNVIDIA DRS readback:");
+                println!("\nNVIDIA DRS readback:");
                 for (id,expected,label) in labels {
                     let mut actual:DrsSetting=std::mem::zeroed();
                     actual.version=(std::mem::size_of::<DrsSetting>() as u32)|(1<<16);
