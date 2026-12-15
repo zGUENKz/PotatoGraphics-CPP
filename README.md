@@ -9,7 +9,7 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 - Detect and initialize the NVIDIA NVAPI runtime.
 - Inspect the VALORANT application profile without changing it.
 - Export and restore NVIDIA driver profile backups.
-- Apply VALORANT Low / Medium / High / ValoCraft LOD presets through NVIDIA DRS.
+- Apply VALORANT Low / Medium / High LOD presets through NVIDIA DRS.
 - Automatically export a timestamped full DRS backup before applying a preset.
 - Launch the official Riot Client with VALORANT launch parameters, then exit immediately.
 - Offer a combined preset-and-launch workflow.
@@ -27,8 +27,6 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 6. Launch Riot Client (Potato exits after launch)
 7. Apply preset + launch Riot Client (auto-exit)
 8. About
-9. Apply low graphics preset (game settings)
-10. Restore original game settings
 0. Exit
 
 ## Commands
@@ -41,9 +39,6 @@ potato-graphics.exe backup "D:\Backups\nvidia.nvdrs"
 potato-graphics.exe preset low
 potato-graphics.exe preset medium
 potato-graphics.exe preset high
-potato-graphics.exe preset valocraft
-potato-graphics.exe graphics low
-potato-graphics.exe graphics restore
 potato-graphics.exe launch
 potato-graphics.exe restore
 potato-graphics.exe restore "D:\Backups\nvidia.nvdrs"
@@ -52,10 +47,6 @@ potato-graphics.exe restore "D:\Backups\nvidia.nvdrs"
 Default backup: `%USERPROFILE%\Documents\PotatoGraphics\nvidia-driver-backup.nvdrs`.
 
 Restore first creates and verifies a timestamped safety backup before importing the selected database. If that backup cannot be created or verified, restore is cancelled.
-
-## Low graphics preset
-
-Sets quality keys in `GameUserSettings.ini` and `RiotUserSettings.ini` under `%LOCALAPPDATA%\VALORANT\Saved\Config` for every account. Resolution and keybinds are not changed. Originals are kept as `*.potato_backup` until restored. Restoring brings back the whole file, including any settings changed after the preset was applied. VALORANT may replace local values with cloud-synced settings; confirm the result in-game.
 
 ## Riot Client launcher
 
