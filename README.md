@@ -1,49 +1,32 @@
 # Potato Graphics
 
-A lightweight, standalone Windows x64 command-line utility for managing NVIDIA driver graphics profiles.
+**v0.2.0 — Rust interactive CLI foundation.**
 
-## Current status
+Double-click potato-graphics.exe to open the interactive menu. It stays open until Exit is selected. CLI commands remain available.
 
-**v0.1.0 — CLI foundation.** This first commit establishes the native C++17 project and automated Windows build. It does not yet modify NVIDIA driver profiles. NVAPI/DRS integration is intentionally not reported as available until it is implemented and tested against the NVIDIA SDK.
-
-## Build locally (Visual Studio 2022)
-
-Requirements: CMake 3.20+ and the Visual Studio C++ x64 build tools.
-
-```powershell
-cmake -S . -B build -A x64
-cmake --build build --config Release
-.`build\bin\Release\potato-graphics.exe status
-```
+## Menu
+- System status
+- Graphics presets (planned only)
+- About
+- Exit
 
 ## Commands
+- potato-graphics.exe
+- potato-graphics.exe help
+- potato-graphics.exe version
+- potato-graphics.exe status
+- potato-graphics.exe presets
 
-```text
-potato-graphics.exe help
-potato-graphics.exe version
-potato-graphics.exe status
-potato-graphics.exe presets
-```
+## Build
+Install stable Rust and the Windows MSVC target, then run:
+cargo build --release --target x86_64-pc-windows-msvc
 
-## Automated EXE build
+Output: target\x86_64-pc-windows-msvc\release\potato-graphics.exe
 
-Every push affecting source/build files starts **Build Windows x64** on GitHub Actions. The generated `potato-graphics.exe` is uploaded as the `PotatoGraphics-Windows-x64` workflow artifact (kept for 14 days). Open the repository's **Actions** tab, select the latest successful run, and download the artifact.
+GitHub Actions builds the standalone EXE and uploads the PotatoGraphics-v0.2.0-Windows-x64 artifact.
 
-## Design goals
-
-- Native C++17; no runtime framework or third-party runtime dependency.
-- Windows x64 standalone executable.
-- Keep memory use and executable size low.
-- Use NVIDIA NVAPI DRS for profile access; never edit NVDRSDB files directly.
-- Read current values before applying changes and provide restore/logging.
-
-## Planned work
-
-1. Detect NVIDIA hardware and initialize NVAPI.
-2. Find the VALORANT driver profile.
-3. Implement Low, Medium, High, and ValoCraft presets.
-4. Read/write Transparency Supersampling and Texture Filtering LOD Bias through supported DRS settings.
-5. Handle Driver Controlled LOD Bias, Apply, Restore, and operation logs.
-6. Add tests and verify changes on supported NVIDIA driver versions.
-
-No profile changes are made by this initial scaffold.
+## Notes
+- No third-party crate dependencies.
+- Release build uses size optimization, LTO, one codegen unit, abort-on-panic, and symbol stripping.
+- NVAPI/DRS is not integrated yet. No NVIDIA settings are changed; presets are placeholders.
+- Future driver-profile support will use official NVAPI DRS interfaces, never direct edits to NVDRSDB files.
