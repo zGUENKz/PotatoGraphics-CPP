@@ -20,7 +20,8 @@ fn riot_client_path() -> Result<PathBuf, String> {
 fn process_is_running(image_name: &str) -> Result<bool, String> {
     let filter = format!("IMAGENAME eq {image_name}");
     let output = Command::new("tasklist")
-        .args(["/FI", filter.as_str(), "/NH"])
+        // The default table view cuts image names at 25 characters; CSV keeps them whole.
+        .args(["/FI", filter.as_str(), "/FO", "CSV", "/NH"])
         .output()
         .map_err(|e| format!("Could not query Windows process list: {e}"))?;
     if !output.status.success() {
@@ -33,8 +34,9 @@ fn process_is_running(image_name: &str) -> Result<bool, String> {
 /// Processes that indicate Riot Client or VALORANT is still open.
 /// DRS writes are blocked while any of these processes exist.
 pub fn active_blocking_processes() -> Result<Vec<&'static str>, String> {
-    const PROCESS_NAMES: [&str; 6] = [
+    const PROCESS_NAMES: [&str; 7] = [
         "RiotClientServices.exe",
+        "Riot Client.exe",
         "RiotClientUx.exe",
         "RiotClientUxRender.exe",
         "RiotClientCrashHandler.exe",
