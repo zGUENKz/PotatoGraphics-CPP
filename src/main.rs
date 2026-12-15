@@ -1,9 +1,10 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+mod graphics;
 mod launcher;
 
-const VERSION: &str = "0.5.4";
+const VERSION: &str = "0.6.0";
 
 #[cfg(windows)]
 mod nvapi {
@@ -384,6 +385,8 @@ fn menu() {
         println!("[6] Launch Riot Client (Potato exits after launch)");
         println!("[7] Apply preset + launch Riot Client (auto-exit)");
         println!("[8] About");
+        println!("[9] Apply low graphics preset (game settings)");
+        println!("[10] Restore original game settings");
         println!("[0] Exit");
         print!("Select: ");
         let _ = io::stdout().flush();
@@ -473,6 +476,18 @@ fn menu() {
                 println!("No third-party Rust crates. Backup/restore requires a supported NVIDIA driver.");
                 pause();
             }
+            "9" => {
+                if confirm("Lower VALORANT quality settings for all accounts? Originals are backed up.") {
+                    show_result(graphics::apply_low());
+                } else { println!("Cancelled; no changes made."); }
+                pause();
+            }
+            "10" => {
+                if confirm("Restore the backed-up VALORANT settings?") {
+                    show_result(graphics::restore());
+                } else { println!("Cancelled; no changes made."); }
+                pause();
+            }
             "0" | "q" | "Q" => { println!("Goodbye!"); break; }
             _ => { println!("Invalid option."); pause(); }
         }
@@ -482,7 +497,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         None => menu(),
-        Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|launch|backup|restore|preset low|medium|high|valocraft]"),
+        Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|launch|backup|restore|preset low|medium|high|valocraft|graphics low|restore]"),
         Some("version" | "--version") => println!("{VERSION}"),
         Some("status") => show_result(nvapi::status()),
         Some("inspect") => show_result(nvapi::inspect_valorant()),
@@ -507,6 +522,11 @@ fn main() {
                 show_result(nvapi::restore(&path));
             } else { println!("Cancelled."); }
         }
+        Some("graphics") => match args.next().as_deref() {
+            Some("low") => show_result(graphics::apply_low()),
+            Some("restore") => show_result(graphics::restore()),
+            _ => { eprintln!("Usage: graphics low|restore"); std::process::exit(2); }
+        },
         Some(other) => { eprintln!("Unknown command: {other}"); std::process::exit(2); }
     }
 }
