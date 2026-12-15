@@ -1,6 +1,6 @@
 # Potato Graphics
 
-**v0.4.0 — VALORANT NVIDIA DRS presets, backup and restore.**
+**v0.4.1 — VALORANT NVIDIA DRS presets, verified readback, backup and restore.**
 
 Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-party Rust crates are required to run the release executable.
 
