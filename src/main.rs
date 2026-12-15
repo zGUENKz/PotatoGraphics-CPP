@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-const VERSION: &str = "0.4.1";
+const VERSION: &str = "0.4.2";
 const NVAPI_OK: i32 = 0;
 
 #[cfg(windows)]
@@ -224,11 +224,26 @@ mod nvapi {
         pub fn restore(&self, path: &Path) -> Result<(), String> {
             if !path.is_file() { return Err(format!("Backup file not found: {}", path.display())); }
             let wide = Self::wide_path(path)?;
+            let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs();
+            let safety=super::default_backup().parent().unwrap_or(Path::new(".")).join(format!("pre-restore-{stamp}.nvdrs"));
+            if let Some(parent)=safety.parent() { std::fs::create_dir_all(parent).map_err(|e|e.to_string())?; }
+            let safety_wide=Self::wide_path(&safety)?;
             self.with_session(|s| unsafe {
+                // Preserve the currently active driver profile database before importing an older backup.
+                let backup_status=(self.save_file)(s,safety_wide.as_ptr());
+                if backup_status!=0 { return Err(format!("Automatic pre-restore backup failed: {backup_status}. Restore cancelled; no settings were changed.")); }
+                let backup_size=std::fs::metadata(&safety).map_err(|e|format!("Safety backup verification failed: {e}"))?.len();
+                if backup_size==0 { return Err("Automatic pre-restore backup is empty. Restore cancelled; no settings were changed.".into()); }
+
                 let status = (self.load_file)(s, wide.as_ptr());
-                if status != 0 { return Err(format!("DRS_LoadSettingsFromFile failed: {status}")); }
+                if status != 0 { return Err(format!("DRS_LoadSettingsFromFile failed: {status}. Safety backup: {}",safety.display())); }
                 let saved = (self.save)(s);
-                if saved == 0 { Ok(()) } else { Err(format!("DRS_SaveSettings failed: {saved}")) }
+                if saved == 0 {
+                    println!("Pre-restore safety backup: {}",safety.display());
+                    Ok(())
+                } else {
+                    Err(format!("DRS_SaveSettings failed: {saved}. Safety backup: {}",safety.display()))
+                }
             })
         }
     }
