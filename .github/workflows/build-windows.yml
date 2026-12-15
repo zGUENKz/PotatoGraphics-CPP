@@ -1,4 +1,4 @@
-name: Build Windows x64
+name: Build and Release Windows x64
 
 on:
   push:
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -31,10 +31,22 @@ jobs:
           if (!(Test-Path $exe)) { throw "Missing executable: $exe" }
           & $exe version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Upload executable
+      - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: PotatoGraphics-v0.2.0-Windows-x64
           path: target/x86_64-pc-windows-msvc/release/potato-graphics.exe
           if-no-files-found: error
           retention-days: 30
+      - name: Publish executable to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Potato Graphics - Latest
+          body: |
+            Latest Windows x64 standalone build of Potato Graphics.
+
+            Download `potato-graphics.exe` below. No Rust installation is required to run it.
+          files: target/x86_64-pc-windows-msvc/release/potato-graphics.exe
+          overwrite_files: true
+          make_latest: true
