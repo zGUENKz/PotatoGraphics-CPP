@@ -5,6 +5,7 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 fn riot_client_path() -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
+    candidates.push(PathBuf::from(r"C:\\Riot Games\\Riot Client\\RiotClientServices.exe"));
     if let Some(local) = env::var_os("LOCALAPPDATA") {
         candidates.push(PathBuf::from(local).join("Riot Games").join("Riot Client").join("RiotClientServices.exe"));
     }
