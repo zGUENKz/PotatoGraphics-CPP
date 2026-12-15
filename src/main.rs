@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-const VERSION: &str = "0.3.0";
+const VERSION: &str = "0.4.0";
 const NVAPI_OK: i32 = 0;
 
 #[cfg(windows)]
@@ -27,6 +27,37 @@ mod nvapi {
         fn FreeLibrary(module: Handle) -> i32;
     }
 
+
+    type CreateProfile = unsafe extern "system" fn(Handle, *const DrsProfile, *mut Handle) -> i32;
+    type FindProfile = unsafe extern "system" fn(Handle, *const u16, *mut Handle) -> i32;
+    type CreateApplication = unsafe extern "system" fn(Handle, Handle, *const DrsApplication) -> i32;
+    type FindApplication = unsafe extern "system" fn(Handle, *const u16, *mut Handle, *mut DrsApplication) -> i32;
+    type SetSetting = unsafe extern "system" fn(Handle, Handle, *const DrsSetting) -> i32;
+
+    #[repr(C, packed(4))]
+    struct DrsProfile { version:u32, name:[u16;2048], gpu_support:u32, is_predefined:u32, app_count:u32, setting_count:u32 }
+
+    #[repr(C, packed(4))]
+    struct DrsApplication {
+        version:u32, is_predefined:u32, app_name:[u16;2048], friendly_name:[u16;2048],
+        launcher:[u16;2048], file_in_folder:[u16;2048], flags:u32, command_line:[u16;2048]
+    }
+
+    #[repr(C)]
+    union DrsValue { dword:u32, bytes:[u8;4100] }
+
+    #[repr(C, packed(4))]
+    struct DrsSetting {
+        version:u32, name:[u16;2048], setting_id:u32, setting_type:u32, setting_location:u32,
+        is_current_predefined:u32, is_predefined_valid:u32, predefined:DrsValue, current:DrsValue
+    }
+
+    fn wide_array(value:&str) -> [u16;2048] {
+        let mut out=[0u16;2048];
+        for (dst,src) in out.iter_mut().zip(value.encode_utf16()) { *dst=src; }
+        out
+    }
+
     struct Api {
         module: Handle,
         unload: Unload,
@@ -36,6 +67,11 @@ mod nvapi {
         save: SaveSettings,
         save_file: FileSettings,
         load_file: FileSettings,
+        create_profile: CreateProfile,
+        find_profile: FindProfile,
+        create_application: CreateApplication,
+        find_application: FindApplication,
+        set_setting: SetSetting,
     }
 
     impl Api {
@@ -70,6 +106,11 @@ mod nvapi {
                 save: get(query, 0xfcbc7e14, "DRS_SaveSettings")?,
                 save_file: get(query, 0x2be25df8, "DRS_SaveSettingsToFile")?,
                 load_file: get(query, 0xd3ede889, "DRS_LoadSettingsFromFile")?,
+                create_profile: get(query, 0xcc176068, "DRS_CreateProfile")?,
+                find_profile: get(query, 0x7e4a9a0b, "DRS_FindProfileByName")?,
+                create_application: get(query, 0x4347a9de, "DRS_CreateApplication")?,
+                find_application: get(query, 0xeee566b2, "DRS_FindApplicationByName")?,
+                set_setting: get(query, 0x577dd202, "DRS_SetSetting")?,
             };
             Ok(api)
         }
@@ -104,6 +145,57 @@ mod nvapi {
             })
         }
 
+
+        pub fn apply_valorant_preset(&self, lod_value:u32) -> Result<PathBuf,String> {
+            let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs();
+            let backup=default_backup().parent().unwrap_or(Path::new(".")).join(format!("pre-preset-{stamp}.nvdrs"));
+            let backup_wide=Self::wide_path(&backup)?;
+            self.with_session(|session| unsafe {
+                let backup_status=(self.save_file)(session,backup_wide.as_ptr());
+                if backup_status!=0 { return Err(format!("Automatic safety backup failed: {backup_status}. No settings were changed.")); }
+
+                let app_name=wide_array("VALORANT-Win64-Shipping.exe");
+                let mut profile:Handle=ptr::null_mut();
+                let mut app:DrsApplication=std::mem::zeroed();
+                app.version=(std::mem::size_of::<DrsApplication>() as u32)|(4<<16);
+                let found=(self.find_application)(session,app_name.as_ptr(),&mut profile,&mut app);
+                if found!=0 {
+                    let profile_name=wide_array("Valorant");
+                    let profile_status=(self.find_profile)(session,profile_name.as_ptr(),&mut profile);
+                    if profile_status!=0 {
+                        let mut new_profile:DrsProfile=std::mem::zeroed();
+                        new_profile.version=(std::mem::size_of::<DrsProfile>() as u32)|(1<<16);
+                        new_profile.name=profile_name;
+                        new_profile.gpu_support=1;
+                        let status=(self.create_profile)(session,&new_profile,&mut profile);
+                        if status!=0 { return Err(format!("DRS_CreateProfile failed: {status}. Safety backup: {}",backup.display())); }
+                    }
+                    let mut new_app:DrsApplication=std::mem::zeroed();
+                    new_app.version=(std::mem::size_of::<DrsApplication>() as u32)|(4<<16);
+                    new_app.app_name=app_name;
+                    new_app.friendly_name=wide_array("VALORANT");
+                    let status=(self.create_application)(session,profile,&new_app);
+                    if status!=0 { return Err(format!("DRS_CreateApplication failed: {status}. Safety backup: {}",backup.display())); }
+                }
+
+                let settings=[(0x10D48A85u32,0x08u32),(0x00638E8Fu32,0u32),(0x00738E8Fu32,lod_value)];
+                for (id,value) in settings {
+                    let mut setting:DrsSetting=std::mem::zeroed();
+                    setting.version=(std::mem::size_of::<DrsSetting>() as u32)|(1<<16);
+                    setting.setting_id=id;
+                    setting.setting_type=0;
+                    setting.setting_location=0;
+                    setting.current=DrsValue{dword:value};
+                    let status=(self.set_setting)(session,profile,&setting);
+                    if status!=0 { return Err(format!("DRS_SetSetting failed for 0x{id:08X}: {status}. Safety backup: {}",backup.display())); }
+                }
+                let status=(self.save)(session);
+                if status!=0 { return Err(format!("DRS_SaveSettings failed: {status}. Safety backup: {}",backup.display())); }
+                Ok(())
+            })?;
+            Ok(backup)
+        }
+
         pub fn restore(&self, path: &Path) -> Result<(), String> {
             if !path.is_file() { return Err(format!("Backup file not found: {}", path.display())); }
             let wide = Self::wide_path(path)?;
@@ -130,6 +222,7 @@ mod nvapi {
 
     pub fn backup(path: &Path) -> Result<(), String> { unsafe { Api::open()?.backup(path) } }
     pub fn restore(path: &Path) -> Result<(), String> { unsafe { Api::open()?.restore(path) } }
+    pub fn apply_preset(value:u32) -> Result<PathBuf,String> { unsafe { Api::open()?.apply_valorant_preset(value) } }
 }
 
 #[cfg(not(windows))]
@@ -138,6 +231,7 @@ mod nvapi {
     pub fn status() -> Result<(), String> { Err("NVAPI DRS is supported only on Windows.".into()) }
     pub fn backup(_: &Path) -> Result<(), String> { status() }
     pub fn restore(_: &Path) -> Result<(), String> { status() }
+    pub fn apply_preset(_:u32) -> Result<PathBuf,String> { status()?; unreachable!() }
 }
 
 fn default_backup() -> PathBuf {
@@ -169,7 +263,7 @@ fn menu() {
         println!("[1] NVIDIA / DRS status");
         println!("[2] Backup NVIDIA driver profiles");
         println!("[3] Restore NVIDIA driver profiles");
-        println!("[4] VALORANT preset (coming next)");
+        println!("[4] VALORANT NVIDIA preset");
         println!("[5] About");
         println!("[0] Exit");
         print!("Select: ");
@@ -196,7 +290,31 @@ fn menu() {
                 } else { println!("Cancelled; no changes made."); }
                 pause();
             }
-            "4" => { println!("VALORANT preset is not implemented yet. No settings were changed."); pause(); }
+
+            "4" => {
+                println!("\\nVALORANT NVIDIA profile preset");
+                println!("[1] Low       (LOD +1)");
+                println!("[2] Medium    (LOD +2)");
+                println!("[3] High      (LOD +3)");
+                println!("[4] ValoCraft (custom LOD)");
+                print!("Choose preset: ");
+                let _ = io::stdout().flush();
+                let mut selected=String::new();
+                let _ = io::stdin().read_line(&mut selected);
+                let (label,value)=match selected.trim() {
+                    "1"=>("Low",0x08),"2"=>("Medium",0x10),"3"=>("High",0x18),"4"=>("ValoCraft",0x36),
+                    _=>{println!("Cancelled; no settings changed.");pause();continue;}
+                };
+                println!("Selected: {label}");
+                println!("A full NVIDIA DRS backup is created before applying.");
+                if confirm("Apply this VALORANT NVIDIA preset?") {
+                    match nvapi::apply_preset(value) {
+                        Ok(path)=>println!("Preset applied. Safety backup: {}",path.display()),
+                        Err(e)=>println!("ERROR: {e}"),
+                    }
+                } else { println!("Cancelled; no changes made."); }
+                pause();
+            }
             "5" => {
                 println!("Potato Graphics {VERSION}");
                 println!("Lightweight Rust CLI using NVIDIA's NVAPI DRS interface.");
@@ -212,13 +330,22 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         None => menu(),
-        Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|backup|restore]"),
+        Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|backup|restore|preset low|medium|high|valocraft]"),
         Some("version" | "--version") => println!("{VERSION}"),
         Some("status") => show_result(nvapi::status()),
         Some("backup") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
             show_result(nvapi::backup(&path));
             println!("Backup path: {}", path.display());
+        }
+        Some("preset") => {
+            let preset=args.next().unwrap_or_default().to_ascii_lowercase();
+            let value=match preset.as_str() { "low"=>Some(0x08),"medium"=>Some(0x10),"high"=>Some(0x18),"valocraft"=>Some(0x36),_=>None };
+            if let Some(value)=value {
+                if confirm("Apply VALORANT NVIDIA preset? A safety backup will be created first.") {
+                    match nvapi::apply_preset(value) { Ok(path)=>println!("Preset applied. Backup: {}",path.display()),Err(e)=>show_result(Err(e)) }
+                }
+            } else { eprintln!("Preset must be low, medium, high, or valocraft."); std::process::exit(2); }
         }
         Some("restore") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
