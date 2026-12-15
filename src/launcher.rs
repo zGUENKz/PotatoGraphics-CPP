@@ -20,8 +20,9 @@ fn riot_client_path() -> Result<PathBuf, String> {
 }
 
 fn game_is_running() -> Result<bool, String> {
+    let filter = format!("IMAGENAME eq {GAME_EXE}");
     let output = Command::new("tasklist")
-        .args(["/FI", &format!("IMAGENAME eq {GAME_EXE}"), "/NH"])
+        .args(["/FI", filter.as_str(), "/NH"])
         .output()
         .map_err(|e| format!("Could not query Windows process list: {e}"))?;
     if !output.status.success() {
@@ -31,6 +32,7 @@ fn game_is_running() -> Result<bool, String> {
     Ok(listing.contains(&GAME_EXE.to_ascii_lowercase()))
 }
 
+#[cfg(windows)]
 pub fn launch_and_watch() -> Result<(), String> {
     let client = riot_client_path()?;
     println!("Riot Client: {}", client.display());
