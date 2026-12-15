@@ -1,6 +1,6 @@
 # Potato Graphics
 
-**v0.3.0 — NVIDIA NVAPI DRS backup and restore.**
+**v0.4.0 — VALORANT NVIDIA DRS presets, backup and restore.**
 
 Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-party Rust crates are required to run the release executable.
 
@@ -10,6 +10,9 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 - Open an NVIDIA Driver Settings (DRS) session and load the current profile database.
 - Export the current NVIDIA driver profile database to a backup file.
 - Import a previously exported backup and save it to the NVIDIA driver.
+- Apply VALORANT Low / Medium / High / ValoCraft LOD presets through NVIDIA DRS.
+- Automatically export a timestamped full DRS backup before applying a preset.
+- Find the VALORANT executable profile, or create a dedicated `Valorant` profile when needed.
 - Require explicit confirmation before backup or restore operations.
 - Does not edit NVDRSDB0.BIN / NVDRSDB1.BIN directly.
 
@@ -18,7 +21,7 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 1. NVIDIA / DRS status
 2. Backup NVIDIA driver profiles
 3. Restore NVIDIA driver profiles
-4. VALORANT preset (not implemented yet)
+4. VALORANT NVIDIA preset (Low / Medium / High / ValoCraft)
 5. About
 0. Exit
 
@@ -32,6 +35,11 @@ You can also use commands:
 potato-graphics.exe status
 potato-graphics.exe backup
 potato-graphics.exe backup "D:\Backups\nvidia.nvdrs"
+potato-graphics.exe preset low
+potato-graphics.exe preset medium
+potato-graphics.exe preset high
+potato-graphics.exe preset valocraft
+
 potato-graphics.exe restore
 potato-graphics.exe restore "D:\Backups\nvidia.nvdrs"
 ```
@@ -50,6 +58,7 @@ GitHub Actions builds and publishes the standalone EXE to the repository's Relea
 
 ## Current limitations
 
-- The VALORANT graphics preset is not implemented in this version; no preset settings are applied.
-- This version backs up and restores the driver profile database as a whole; it does not yet edit individual per-game settings.
+- Presets write three NVIDIA DRS DWORD settings to the VALORANT application profile: Transparency Supersampling Replay Mode, Driver Controlled LOD Bias Off, and Texture Filtering LOD Bias. Values are based on the HiddenDisplay reference implementation.
+- Preset application first exports a timestamped full DRS backup under `Documents\\PotatoGraphics`.
+- DRS settings and available values can vary by driver version; verify the result in NVIDIA Profile Inspector / NVIDIA Control Panel after applying.
 - If NVAPI is unavailable, the program reports the error and makes no driver changes.
