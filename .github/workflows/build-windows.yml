@@ -22,6 +22,12 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+      - name: Read package version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          "version=$version" >> $env:GITHUB_OUTPUT
       - name: Build
         run: cargo build --release --target x86_64-pc-windows-msvc
       - name: Verify executable
@@ -34,7 +40,7 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PotatoGraphics-v0.4.1-Windows-x64
+          name: PotatoGraphics-v${{ steps.version.outputs.version }}-Windows-x64
           path: target/x86_64-pc-windows-msvc/release/potato-graphics.exe
           if-no-files-found: error
           retention-days: 30
