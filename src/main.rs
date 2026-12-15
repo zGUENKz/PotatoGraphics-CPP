@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-const VERSION: &str = "0.4.0";
+const VERSION: &str = "0.4.1";
 const NVAPI_OK: i32 = 0;
 
 #[cfg(windows)]
@@ -33,6 +33,7 @@ mod nvapi {
     type CreateApplication = unsafe extern "system" fn(Handle, Handle, *const DrsApplication) -> i32;
     type FindApplication = unsafe extern "system" fn(Handle, *const u16, *mut Handle, *mut DrsApplication) -> i32;
     type SetSetting = unsafe extern "system" fn(Handle, Handle, *const DrsSetting) -> i32;
+    type GetSetting = unsafe extern "system" fn(Handle, Handle, u32, *mut DrsSetting) -> i32;
 
     #[repr(C, packed(4))]
     struct DrsProfile { version:u32, name:[u16;2048], gpu_support:u32, is_predefined:u32, app_count:u32, setting_count:u32 }
@@ -72,6 +73,7 @@ mod nvapi {
         create_application: CreateApplication,
         find_application: FindApplication,
         set_setting: SetSetting,
+        get_setting: GetSetting,
     }
 
     impl Api {
@@ -111,6 +113,7 @@ mod nvapi {
                 create_application: get(query, 0x4347a9de, "DRS_CreateApplication")?,
                 find_application: get(query, 0xeee566b2, "DRS_FindApplicationByName")?,
                 set_setting: get(query, 0x577dd202, "DRS_SetSetting")?,
+                get_setting: get(query, 0x73bf8338, "DRS_GetSetting")?,
             };
             Ok(api)
         }
@@ -192,6 +195,27 @@ mod nvapi {
                 }
                 let status=(self.save)(session);
                 if status!=0 { return Err(format!("DRS_SaveSettings failed: {status}. Safety backup: {}",backup.display())); }
+
+                let labels=[
+                    (0x10D48A85u32,0x08u32,"Antialiasing - Transparency Supersampling"),
+                    (0x00638E8Fu32,0u32,"Driver Controlled LOD Bias"),
+                    (0x00738E8Fu32,lod_value,"Texture filtering - LOD Bias"),
+                ];
+                println!("\\nNVIDIA DRS readback:");
+                for (id,expected,label) in labels {
+                    let mut actual:DrsSetting=std::mem::zeroed();
+                    actual.version=(std::mem::size_of::<DrsSetting>() as u32)|(1<<16);
+                    let read_status=(self.get_setting)(session,profile,id,&mut actual);
+                    if read_status!=0 {
+                        return Err(format!("DRS_GetSetting failed for 0x{id:08X}: {read_status}. Safety backup: {}",backup.display()));
+                    }
+                    let actual_value=unsafe { std::ptr::addr_of!(actual.current).read_unaligned().dword };
+                    println!("  {label} [0x{id:08X}]: 0x{actual_value:08X} (expected 0x{expected:08X})");
+                    if actual_value!=expected {
+                        return Err(format!("Readback mismatch for 0x{id:08X}: got 0x{actual_value:08X}, expected 0x{expected:08X}. Safety backup: {}",backup.display()));
+                    }
+                }
+                println!("All three settings were read back and match the requested values.");
                 Ok(())
             })?;
             Ok(backup)
@@ -293,7 +317,7 @@ fn menu() {
             }
 
             "4" => {
-                println!("\\nVALORANT NVIDIA profile preset");
+                println!("\nVALORANT NVIDIA profile preset");
                 println!("[1] Low       (LOD +1)");
                 println!("[2] Medium    (LOD +2)");
                 println!("[3] High      (LOD +3)");
