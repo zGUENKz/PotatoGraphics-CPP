@@ -4,7 +4,6 @@ use std::path::PathBuf;
 mod launcher;
 
 const VERSION: &str = "0.5.2";
-const NVAPI_OK: i32 = 0;
 
 #[cfg(windows)]
 mod nvapi {
@@ -228,7 +227,7 @@ mod nvapi {
                     if read_status!=0 {
                         return Err(format!("DRS_GetSetting failed for 0x{id:08X}: {read_status}. Safety backup: {}",backup.display()));
                     }
-                    let actual_value=unsafe { std::ptr::addr_of!(actual.current).read_unaligned().dword };
+                    let actual_value=std::ptr::addr_of!(actual.current).read_unaligned().dword;
                     println!("  {label} [0x{id:08X}]: 0x{actual_value:08X} (expected 0x{expected:08X})");
                     if actual_value!=expected {
                         return Err(format!("Readback mismatch for 0x{id:08X}: got 0x{actual_value:08X}, expected 0x{expected:08X}. Safety backup: {}",backup.display()));
