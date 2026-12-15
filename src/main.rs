@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-const VERSION: &str = "0.4.2";
+const VERSION: &str = "0.5.0";
 const NVAPI_OK: i32 = 0;
 
 #[cfg(windows)]
@@ -96,25 +96,42 @@ mod nvapi {
                 if p.is_null() { return Err(format!("NVAPI function unavailable: {label}")); }
                 Ok(std::mem::transmute_copy(&p))
             }
-            let init: Initialize = get(query, 0x0150e828, "Initialize")?;
-            let status = init();
-            if status != 0 { FreeLibrary(module); return Err(format!("NvAPI_Initialize failed: {status}")); }
-            let api = Self {
-                module,
-                unload: get(query, 0xd22bdd7e, "Unload")?,
-                create: get(query, 0x0694d52e, "DRS_CreateSession")?,
-                destroy: get(query, 0xdad9cff8, "DRS_DestroySession")?,
-                load: get(query, 0x375dbd6b, "DRS_LoadSettings")?,
-                save: get(query, 0xfcbc7e14, "DRS_SaveSettings")?,
-                save_file: get(query, 0x2be25df8, "DRS_SaveSettingsToFile")?,
-                load_file: get(query, 0xd3ede889, "DRS_LoadSettingsFromFile")?,
-                create_profile: get(query, 0xcc176068, "DRS_CreateProfile")?,
-                find_profile: get(query, 0x7e4a9a0b, "DRS_FindProfileByName")?,
-                create_application: get(query, 0x4347a9de, "DRS_CreateApplication")?,
-                find_application: get(query, 0xeee566b2, "DRS_FindApplicationByName")?,
-                set_setting: get(query, 0x577dd202, "DRS_SetSetting")?,
-                get_setting: get(query, 0x73bf8338, "DRS_GetSetting")?,
+            // Resolve every required entry point before initialization. If one is missing,
+            // release the DLL without leaving NVAPI initialized or leaking the module.
+            let resolved: Result<(Initialize, Self), String> = (|| {
+                let init: Initialize = get(query, 0x0150e828, "Initialize")?;
+                let api = Self {
+                    module,
+                    unload: get(query, 0xd22bdd7e, "Unload")?,
+                    create: get(query, 0x0694d52e, "DRS_CreateSession")?,
+                    destroy: get(query, 0xdad9cff8, "DRS_DestroySession")?,
+                    load: get(query, 0x375dbd6b, "DRS_LoadSettings")?,
+                    save: get(query, 0xfcbc7e14, "DRS_SaveSettings")?,
+                    save_file: get(query, 0x2be25df8, "DRS_SaveSettingsToFile")?,
+                    load_file: get(query, 0xd3ede889, "DRS_LoadSettingsFromFile")?,
+                    create_profile: get(query, 0xcc176068, "DRS_CreateProfile")?,
+                    find_profile: get(query, 0x7e4a9a0b, "DRS_FindProfileByName")?,
+                    create_application: get(query, 0x4347a9de, "DRS_CreateApplication")?,
+                    find_application: get(query, 0xeee566b2, "DRS_FindApplicationByName")?,
+                    set_setting: get(query, 0x577dd202, "DRS_SetSetting")?,
+                    get_setting: get(query, 0x73bf8338, "DRS_GetSetting")?,
+                };
+                Ok((init, api))
+            })();
+            let (init, api) = match resolved {
+                Ok(value) => value,
+                Err(error) => {
+                    FreeLibrary(module);
+                    return Err(error);
+                }
             };
+            let status = init();
+            if status != 0 {
+                // Initialization did not succeed, so do not call NvAPI_Unload from Drop.
+                std::mem::forget(api);
+                FreeLibrary(module);
+                return Err(format!("NvAPI_Initialize failed: {status}"));
+            }
             Ok(api)
         }
 
@@ -221,6 +238,44 @@ mod nvapi {
             Ok(backup)
         }
 
+        pub fn inspect_valorant_profile(&self) -> Result<(), String> {
+            self.with_session(|session| unsafe {
+                let app_name = wide_array("VALORANT-Win64-Shipping.exe");
+                let mut profile: Handle = ptr::null_mut();
+                let mut app: DrsApplication = std::mem::zeroed();
+                app.version = (std::mem::size_of::<DrsApplication>() as u32) | (4 << 16);
+                let found = (self.find_application)(session, app_name.as_ptr(), &mut profile, &mut app);
+                if found != 0 {
+                    println!("VALORANT application profile: NOT FOUND");
+                    println!("No DRS profile is currently linked to VALORANT-Win64-Shipping.exe.");
+                    println!("This inspection is read-only; no profile or setting was created.");
+                    return Ok(());
+                }
+
+                println!("VALORANT application profile: FOUND");
+                println!("Executable: VALORANT-Win64-Shipping.exe");
+                println!("\nCurrent NVIDIA DRS values (raw DWORD):");
+                let settings = [
+                    (0x10D48A85u32, "Antialiasing - Transparency Supersampling Replay Mode"),
+                    (0x00638E8Fu32, "Driver Controlled LOD Bias"),
+                    (0x00738E8Fu32, "Texture Filtering - LOD Bias"),
+                ];
+                for (id, label) in settings {
+                    let mut setting: DrsSetting = std::mem::zeroed();
+                    setting.version = (std::mem::size_of::<DrsSetting>() as u32) | (1 << 16);
+                    let status = (self.get_setting)(session, profile, id, &mut setting);
+                    if status != 0 {
+                        println!("  {label} [0x{id:08X}]: unavailable / not explicitly set (NVAPI {status})");
+                        continue;
+                    }
+                    let value = std::ptr::addr_of!(setting.current).read_unaligned().dword;
+                    println!("  {label} [0x{id:08X}]: 0x{value:08X} ({value})");
+                }
+                println!("\nRead-only inspection complete. No NVIDIA settings were changed.");
+                Ok(())
+            })
+        }
+
         pub fn restore(&self, path: &Path) -> Result<(), String> {
             if !path.is_file() { return Err(format!("Backup file not found: {}", path.display())); }
             let wide = Self::wide_path(path)?;
@@ -261,6 +316,7 @@ mod nvapi {
     }
 
     pub fn backup(path: &Path) -> Result<(), String> { unsafe { Api::open()?.backup(path) } }
+    pub fn inspect_valorant() -> Result<(), String> { unsafe { Api::open()?.inspect_valorant_profile() } }
     pub fn restore(path: &Path) -> Result<(), String> { unsafe { Api::open()?.restore(path) } }
     pub fn apply_preset(value:u32) -> Result<PathBuf,String> { unsafe { Api::open()?.apply_valorant_preset(value) } }
 }
@@ -270,6 +326,7 @@ mod nvapi {
     use std::path::{Path, PathBuf};
     pub fn status() -> Result<(), String> { Err("NVAPI DRS is supported only on Windows.".into()) }
     pub fn backup(_: &Path) -> Result<(), String> { status() }
+    pub fn inspect_valorant() -> Result<(), String> { status() }
     pub fn restore(_: &Path) -> Result<(), String> { status() }
     pub fn apply_preset(_:u32) -> Result<PathBuf,String> { status()?; unreachable!() }
 }
@@ -304,7 +361,8 @@ fn menu() {
         println!("[2] Backup NVIDIA driver profiles");
         println!("[3] Restore NVIDIA driver profiles");
         println!("[4] VALORANT NVIDIA preset");
-        println!("[5] About");
+        println!("[5] Inspect VALORANT NVIDIA profile (read-only)");
+        println!("[6] About");
         println!("[0] Exit");
         print!("Select: ");
         let _ = io::stdout().flush();
@@ -355,7 +413,8 @@ fn menu() {
                 } else { println!("Cancelled; no changes made."); }
                 pause();
             }
-            "5" => {
+            "5" => { show_result(nvapi::inspect_valorant()); pause(); }
+            "6" => {
                 println!("Potato Graphics {VERSION}");
                 println!("Lightweight Rust CLI using NVIDIA's NVAPI DRS interface.");
                 println!("No third-party Rust crates. Backup/restore requires a supported NVIDIA driver.");
@@ -370,9 +429,10 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         None => menu(),
-        Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|backup|restore|preset low|medium|high|valocraft]"),
+        Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|backup|restore|preset low|medium|high|valocraft]"),
         Some("version" | "--version") => println!("{VERSION}"),
         Some("status") => show_result(nvapi::status()),
+        Some("inspect") => show_result(nvapi::inspect_valorant()),
         Some("backup") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
             show_result(nvapi::backup(&path));
