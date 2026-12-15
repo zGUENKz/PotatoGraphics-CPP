@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 mod launcher;
 
-const VERSION: &str = "0.5.2";
+const VERSION: &str = "0.5.3";
 
 #[cfg(windows)]
 mod nvapi {
@@ -319,14 +319,14 @@ mod nvapi {
     pub fn backup(path: &Path) -> Result<(), String> { unsafe { Api::open()?.backup(path) } }
     pub fn inspect_valorant() -> Result<(), String> { unsafe { Api::open()?.inspect_valorant_profile() } }
     pub fn restore(path: &Path) -> Result<(), String> {
-        if crate::launcher::game_is_running()? {
-            return Err("Restore blocked: close VALORANT completely before changing NVIDIA driver profiles.".into());
+        if crate::launcher::riot_client_or_game_is_running()? {
+            return Err("Restore blocked: fully exit Riot Client and VALORANT before changing NVIDIA driver profiles.".into());
         }
         unsafe { Api::open()?.restore(path) }
     }
     pub fn apply_preset(value:u32) -> Result<PathBuf,String> {
-        if crate::launcher::game_is_running()? {
-            return Err("Preset blocked: close VALORANT completely before changing NVIDIA driver profiles.".into());
+        if crate::launcher::riot_client_or_game_is_running()? {
+            return Err("Preset blocked: fully exit Riot Client and VALORANT before changing NVIDIA driver profiles.".into());
         }
         unsafe { Api::open()?.apply_valorant_preset(value) }
     }
@@ -373,8 +373,9 @@ fn menu() {
         println!("[3] Restore NVIDIA driver profiles");
         println!("[4] VALORANT NVIDIA preset");
         println!("[5] Inspect VALORANT NVIDIA profile (read-only)");
-        println!("[6] Launch Riot Client + watch VALORANT");
-        println!("[7] About");
+        println!("[6] Launch Riot Client (Potato exits after launch)");
+        println!("[7] Apply preset + launch Riot Client (auto-exit)");
+        println!("[8] About");
         println!("[0] Exit");
         print!("Select: ");
         let _ = io::stdout().flush();
@@ -426,8 +427,31 @@ fn menu() {
                 pause();
             }
             "5" => { show_result(nvapi::inspect_valorant()); pause(); }
-            "6" => { show_result(launcher::launch_and_watch()); pause(); }
+            "6" => { show_result(launcher::launch_client_and_exit()); pause(); }
             "7" => {
+                println!("\\nSelect NVIDIA preset before opening Riot Client");
+                println!("[1] Low  [2] Medium  [3] High  [4] ValoCraft");
+                print!("Choose preset: ");
+                let _ = io::stdout().flush();
+                let mut selected = String::new();
+                let _ = io::stdin().read_line(&mut selected);
+                let (label, value) = match selected.trim() {
+                    "1" => ("Low", 0x08), "2" => ("Medium", 0x10),
+                    "3" => ("High", 0x18), "4" => ("ValoCraft", 0x36),
+                    _ => { println!("Cancelled; no settings changed."); pause(); continue; }
+                };
+                if confirm(&format!("Apply {label} preset, then launch Riot Client?")) {
+                    match nvapi::apply_preset(value) {
+                        Ok(path) => {
+                            println!("Preset applied. Safety backup: {}", path.display());
+                            show_result(launcher::launch_client_and_exit());
+                        }
+                        Err(e) => println!("ERROR: {e}"),
+                    }
+                } else { println!("Cancelled; no changes made."); }
+                pause();
+            }
+            "8" => {
                 println!("Potato Graphics {VERSION}");
                 println!("Lightweight Rust CLI using NVIDIA's NVAPI DRS interface.");
                 println!("No third-party Rust crates. Backup/restore requires a supported NVIDIA driver.");
@@ -446,7 +470,7 @@ fn main() {
         Some("version" | "--version") => println!("{VERSION}"),
         Some("status") => show_result(nvapi::status()),
         Some("inspect") => show_result(nvapi::inspect_valorant()),
-        Some("launch") => show_result(launcher::launch_and_watch()),
+        Some("launch") => show_result(launcher::launch_client_and_exit()),
         Some("backup") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
             show_result(nvapi::backup(&path));
