@@ -20,7 +20,7 @@ fn riot_client_path() -> Result<PathBuf, String> {
     })
 }
 
-fn game_is_running() -> Result<bool, String> {
+pub fn game_is_running() -> Result<bool, String> {
     let filter = format!("IMAGENAME eq {GAME_EXE}");
     let output = Command::new("tasklist")
         .args(["/FI", filter.as_str(), "/NH"])
