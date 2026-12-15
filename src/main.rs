@@ -6,7 +6,7 @@ const NVAPI_OK: i32 = 0;
 
 #[cfg(windows)]
 mod nvapi {
-    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::Path};
+    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
     use std::ptr;
     use std::os::raw::c_void;
 
@@ -148,7 +148,7 @@ mod nvapi {
 
         pub fn apply_valorant_preset(&self, lod_value:u32) -> Result<PathBuf,String> {
             let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs();
-            let backup=default_backup().parent().unwrap_or(Path::new(".")).join(format!("pre-preset-{stamp}.nvdrs"));
+            let backup=super::default_backup().parent().unwrap_or(Path::new(".")).join(format!("pre-preset-{stamp}.nvdrs"));
             let backup_wide=Self::wide_path(&backup)?;
             self.with_session(|session| unsafe {
                 let backup_status=(self.save_file)(session,backup_wide.as_ptr());
@@ -227,7 +227,7 @@ mod nvapi {
 
 #[cfg(not(windows))]
 mod nvapi {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     pub fn status() -> Result<(), String> { Err("NVAPI DRS is supported only on Windows.".into()) }
     pub fn backup(_: &Path) -> Result<(), String> { status() }
     pub fn restore(_: &Path) -> Result<(), String> { status() }
