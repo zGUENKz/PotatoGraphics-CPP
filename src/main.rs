@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 mod launcher;
 
-const VERSION: &str = "0.5.3";
+const VERSION: &str = "0.5.4";
 
 #[cfg(windows)]
 mod nvapi {
@@ -319,14 +319,22 @@ mod nvapi {
     pub fn backup(path: &Path) -> Result<(), String> { unsafe { Api::open()?.backup(path) } }
     pub fn inspect_valorant() -> Result<(), String> { unsafe { Api::open()?.inspect_valorant_profile() } }
     pub fn restore(path: &Path) -> Result<(), String> {
-        if crate::launcher::riot_client_or_game_is_running()? {
-            return Err("Restore blocked: fully exit Riot Client and VALORANT before changing NVIDIA driver profiles.".into());
+        let active = crate::launcher::active_blocking_processes()?;
+        if !active.is_empty() {
+            return Err(format!(
+                "Restore blocked: close Riot Client and VALORANT first. Detected: {}",
+                active.join(", ")
+            ));
         }
         unsafe { Api::open()?.restore(path) }
     }
     pub fn apply_preset(value:u32) -> Result<PathBuf,String> {
-        if crate::launcher::riot_client_or_game_is_running()? {
-            return Err("Preset blocked: fully exit Riot Client and VALORANT before changing NVIDIA driver profiles.".into());
+        let active = crate::launcher::active_blocking_processes()?;
+        if !active.is_empty() {
+            return Err(format!(
+                "Preset blocked: close Riot Client and VALORANT first. Detected: {}",
+                active.join(", ")
+            ));
         }
         unsafe { Api::open()?.apply_valorant_preset(value) }
     }
