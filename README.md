@@ -9,7 +9,7 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 - Detect and initialize the NVIDIA NVAPI runtime.
 - Inspect the VALORANT application profile without changing it.
 - Export and restore NVIDIA driver profile backups.
-- Apply VALORANT Low / Medium / High / ValoCraft LOD presets through NVIDIA DRS.
+- Apply VALORANT Low / Medium / High LOD presets through NVIDIA DRS.
 - Automatically export a timestamped full DRS backup before applying a preset.
 - Launch the official Riot Client with VALORANT launch parameters, then exit immediately.
 - Offer a combined preset-and-launch workflow.
@@ -39,7 +39,6 @@ potato-graphics.exe backup "D:\Backups\nvidia.nvdrs"
 potato-graphics.exe preset low
 potato-graphics.exe preset medium
 potato-graphics.exe preset high
-potato-graphics.exe preset valocraft
 potato-graphics.exe launch
 potato-graphics.exe restore
 potato-graphics.exe restore "D:\Backups\nvidia.nvdrs"
