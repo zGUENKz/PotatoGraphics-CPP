@@ -1,7 +1,9 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-const VERSION: &str = "0.5.0";
+mod launcher;
+
+const VERSION: &str = "0.5.1";
 const NVAPI_OK: i32 = 0;
 
 #[cfg(windows)]
@@ -362,7 +364,8 @@ fn menu() {
         println!("[3] Restore NVIDIA driver profiles");
         println!("[4] VALORANT NVIDIA preset");
         println!("[5] Inspect VALORANT NVIDIA profile (read-only)");
-        println!("[6] About");
+        println!("[6] Launch Riot Client + watch VALORANT");
+        println!("[7] About");
         println!("[0] Exit");
         print!("Select: ");
         let _ = io::stdout().flush();
@@ -414,7 +417,8 @@ fn menu() {
                 pause();
             }
             "5" => { show_result(nvapi::inspect_valorant()); pause(); }
-            "6" => {
+            "6" => { show_result(launcher::launch_and_watch()); pause(); }
+            "7" => {
                 println!("Potato Graphics {VERSION}");
                 println!("Lightweight Rust CLI using NVIDIA's NVAPI DRS interface.");
                 println!("No third-party Rust crates. Backup/restore requires a supported NVIDIA driver.");
@@ -429,10 +433,11 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         None => menu(),
-        Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|backup|restore|preset low|medium|high|valocraft]"),
+        Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|launch|backup|restore|preset low|medium|high|valocraft]"),
         Some("version" | "--version") => println!("{VERSION}"),
         Some("status") => show_result(nvapi::status()),
         Some("inspect") => show_result(nvapi::inspect_valorant()),
+        Some("launch") => show_result(launcher::launch_and_watch()),
         Some("backup") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
             show_result(nvapi::backup(&path));
