@@ -1,6 +1,6 @@
 # Potato Graphics
 
-**v0.5.3 — one-shot Riot Client launcher and DRS write protection.**
+**v0.5.4 — one-shot Riot Client launcher and DRS write protection.**
 
 Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-party Rust crates are required to run the release executable.
 
@@ -13,7 +13,7 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 - Automatically export a timestamped full DRS backup before applying a preset.
 - Launch the official Riot Client with VALORANT launch parameters, then exit immediately.
 - Offer a combined preset-and-launch workflow.
-- Block preset application and backup restoration while Riot Client or VALORANT is running.
+- Block preset application and backup restoration while Riot Client helper processes or VALORANT are running.
 - No background watcher, private Riot API automation, input automation, injection, process hiding, or Vanguard interaction.
 - Does not edit NVDRSDB0.BIN / NVDRSDB1.BIN directly.
 
@@ -51,7 +51,7 @@ Restore first creates and verifies a timestamped safety backup before importing 
 
 ## Riot Client launcher
 
-The launcher starts `RiotClientServices.exe` from standard Windows installation locations using `--launch-product=valorant --launch-patchline=live`, then Potato Graphics exits. Sign in and press Play in the official Riot Client interface. It does not stay resident or monitor the game. Fully exit Riot Client and VALORANT before applying or restoring NVIDIA profiles.
+The launcher starts `RiotClientServices.exe` from standard Windows installation locations using `--launch-product=valorant --launch-patchline=live`, then Potato Graphics exits. Sign in and press Play in the official Riot Client interface. It does not stay resident or monitor the game. Fully exit Riot Client (including its background UI processes) and VALORANT before applying or restoring NVIDIA profiles.
 
 DRS readback confirms stored profile values only; it does not prove that VALORANT uses those values in-game. Driver behavior and available settings can vary by NVIDIA driver version.
 
