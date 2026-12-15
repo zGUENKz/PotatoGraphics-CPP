@@ -246,8 +246,8 @@ mod nvapi {
                 app.version = (std::mem::size_of::<DrsApplication>() as u32) | (4 << 16);
                 let found = (self.find_application)(session, app_name.as_ptr(), &mut profile, &mut app);
                 if found != 0 {
-                    println!("VALORANT application profile: NOT FOUND");
-                    println!("No DRS profile is currently linked to VALORANT-Win64-Shipping.exe.");
+                    println!("VALORANT application profile: NOT FOUND OR LOOKUP FAILED (NVAPI {found})");
+                    println!("VALORANT-Win64-Shipping.exe could not be located in the loaded DRS database.");
                     println!("This inspection is read-only; no profile or setting was created.");
                     return Ok(());
                 }
@@ -265,7 +265,7 @@ mod nvapi {
                     setting.version = (std::mem::size_of::<DrsSetting>() as u32) | (1 << 16);
                     let status = (self.get_setting)(session, profile, id, &mut setting);
                     if status != 0 {
-                        println!("  {label} [0x{id:08X}]: unavailable / not explicitly set (NVAPI {status})");
+                        println!("  {label} [0x{id:08X}]: unavailable (NVAPI status {status})");
                         continue;
                     }
                     let value = std::ptr::addr_of!(setting.current).read_unaligned().dword;
