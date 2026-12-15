@@ -319,8 +319,18 @@ mod nvapi {
 
     pub fn backup(path: &Path) -> Result<(), String> { unsafe { Api::open()?.backup(path) } }
     pub fn inspect_valorant() -> Result<(), String> { unsafe { Api::open()?.inspect_valorant_profile() } }
-    pub fn restore(path: &Path) -> Result<(), String> { unsafe { Api::open()?.restore(path) } }
-    pub fn apply_preset(value:u32) -> Result<PathBuf,String> { unsafe { Api::open()?.apply_valorant_preset(value) } }
+    pub fn restore(path: &Path) -> Result<(), String> {
+        if crate::launcher::game_is_running()? {
+            return Err("Restore blocked: close VALORANT completely before changing NVIDIA driver profiles.".into());
+        }
+        unsafe { Api::open()?.restore(path) }
+    }
+    pub fn apply_preset(value:u32) -> Result<PathBuf,String> {
+        if crate::launcher::game_is_running()? {
+            return Err("Preset blocked: close VALORANT completely before changing NVIDIA driver profiles.".into());
+        }
+        unsafe { Api::open()?.apply_valorant_preset(value) }
+    }
 }
 
 #[cfg(not(windows))]
