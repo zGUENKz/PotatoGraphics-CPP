@@ -1,6 +1,6 @@
 # Potato Graphics
 
-**v0.4.2 — safer NVIDIA DRS restore with automatic pre-restore backup.**
+**v0.5.0 — read-only VALORANT profile inspection and safer NVAPI initialization.**
 
 Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-party Rust crates are required to run the release executable.
 
@@ -8,6 +8,8 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 
 - Detect and initialize the NVIDIA NVAPI runtime.
 - Open an NVIDIA Driver Settings (DRS) session and load the current profile database.
+- Inspect the VALORANT application profile and read the three managed DRS DWORD values without changing them.
+- Report whether the VALORANT executable is linked to an NVIDIA application profile.
 - Export the current NVIDIA driver profile database to a backup file.
 - Import a previously exported backup and save it to the NVIDIA driver.
 - Apply VALORANT Low / Medium / High / ValoCraft LOD presets through NVIDIA DRS.
@@ -22,7 +24,8 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 2. Backup NVIDIA driver profiles
 3. Restore NVIDIA driver profiles
 4. VALORANT NVIDIA preset (Low / Medium / High / ValoCraft)
-5. About
+5. Inspect VALORANT NVIDIA profile (read-only)
+6. About
 0. Exit
 
 ## Backup location
@@ -33,6 +36,7 @@ You can also use commands:
 
 ```text
 potato-graphics.exe status
+potato-graphics.exe inspect
 potato-graphics.exe backup
 potato-graphics.exe backup "D:\Backups\nvidia.nvdrs"
 potato-graphics.exe preset low
@@ -62,4 +66,6 @@ GitHub Actions builds and publishes the standalone EXE to the repository's Relea
 - Preset application first exports a timestamped full DRS backup under `Documents\\PotatoGraphics`.
 - Restore now creates and verifies a timestamped pre-restore backup before importing a saved database.
 - DRS settings and available values can vary by driver version; verify the result in NVIDIA Profile Inspector / NVIDIA Control Panel after applying.
+- Profile inspection is read-only; it never creates a profile or writes settings.
+- NVAPI entry points are resolved before initialization; a missing function releases the loaded DLL without leaving a partially initialized API instance.
 - If NVAPI is unavailable, the program reports the error and makes no driver changes.
