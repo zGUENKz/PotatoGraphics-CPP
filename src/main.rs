@@ -149,6 +149,7 @@ mod nvapi {
         pub fn apply_valorant_preset(&self, lod_value:u32) -> Result<PathBuf,String> {
             let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs();
             let backup=super::default_backup().parent().unwrap_or(Path::new(".")).join(format!("pre-preset-{stamp}.nvdrs"));
+            if let Some(parent)=backup.parent() { std::fs::create_dir_all(parent).map_err(|e|e.to_string())?; }
             let backup_wide=Self::wide_path(&backup)?;
             self.with_session(|session| unsafe {
                 let backup_status=(self.save_file)(session,backup_wide.as_ptr());
