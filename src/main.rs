@@ -427,9 +427,14 @@ fn menu() {
                 pause();
             }
             "5" => { show_result(nvapi::inspect_valorant()); pause(); }
-            "6" => { show_result(launcher::launch_client_and_exit()); pause(); }
+            "6" => {
+                match launcher::launch_client_and_exit() {
+                    Ok(()) => { println!("Potato Graphics is closing."); return; }
+                    Err(e) => { println!("ERROR: {e}"); pause(); }
+                }
+            }
             "7" => {
-                println!("\\nSelect NVIDIA preset before opening Riot Client");
+                println!("\nSelect NVIDIA preset before opening Riot Client");
                 println!("[1] Low  [2] Medium  [3] High  [4] ValoCraft");
                 print!("Choose preset: ");
                 let _ = io::stdout().flush();
@@ -444,7 +449,10 @@ fn menu() {
                     match nvapi::apply_preset(value) {
                         Ok(path) => {
                             println!("Preset applied. Safety backup: {}", path.display());
-                            show_result(launcher::launch_client_and_exit());
+                            match launcher::launch_client_and_exit() {
+                                Ok(()) => { println!("Potato Graphics is closing."); return; }
+                                Err(e) => println!("ERROR: {e}"),
+                            }
                         }
                         Err(e) => println!("ERROR: {e}"),
                     }
