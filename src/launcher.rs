@@ -30,18 +30,46 @@ fn process_is_running(image_name: &str) -> Result<bool, String> {
     Ok(listing.contains(&image_name.to_ascii_lowercase()))
 }
 
+/// Processes that indicate Riot Client or VALORANT is still open.
+/// DRS writes are blocked while any of these processes exist.
+pub fn active_blocking_processes() -> Result<Vec<&'static str>, String> {
+    const PROCESS_NAMES: [&str; 6] = [
+        "RiotClientServices.exe",
+        "RiotClientUx.exe",
+        "RiotClientUxRender.exe",
+        "RiotClientCrashHandler.exe",
+        "VALORANT.exe",
+        "VALORANT-Win64-Shipping.exe",
+    ];
+
+    let mut active = Vec::new();
+    for name in PROCESS_NAMES {
+        if process_is_running(name)? {
+            active.push(name);
+        }
+    }
+    Ok(active)
+}
+
 pub fn game_is_running() -> Result<bool, String> {
-    process_is_running("VALORANT-Win64-Shipping.exe")
+    Ok(
+        process_is_running("VALORANT.exe")?
+            || process_is_running("VALORANT-Win64-Shipping.exe")?
+    )
 }
 
 pub fn riot_client_or_game_is_running() -> Result<bool, String> {
-    Ok(game_is_running()? || process_is_running("RiotClientServices.exe")?)
+    Ok(!active_blocking_processes()?.is_empty())
 }
 
 #[cfg(windows)]
 pub fn launch_client_and_exit() -> Result<(), String> {
-    if riot_client_or_game_is_running()? {
-        return Err("Riot Client or VALORANT is already running. Fully exit both before launching from Potato Graphics.".into());
+    let active = active_blocking_processes()?;
+    if !active.is_empty() {
+        return Err(format!(
+            "Riot Client or VALORANT is already running ({}). Fully exit both before launching from Potato Graphics.",
+            active.join(", ")
+        ));
     }
     let client = riot_client_path()?;
     println!("Riot Client: {}", client.display());
