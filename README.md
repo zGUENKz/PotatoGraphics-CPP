@@ -1,6 +1,6 @@
 # Potato Graphics
 
-**v0.4.1 — VALORANT NVIDIA DRS presets, verified readback, backup and restore.**
+**v0.4.2 — safer NVIDIA DRS restore with automatic pre-restore backup.**
 
 Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-party Rust crates are required to run the release executable.
 
@@ -44,7 +44,7 @@ potato-graphics.exe restore
 potato-graphics.exe restore "D:\Backups\nvidia.nvdrs"
 ```
 
-Restore imports the saved NVIDIA DRS profile database and commits it to the driver. Keep a backup before making changes. NVAPI DRS support depends on a compatible NVIDIA driver and Windows 10 or later.
+Restore first exports the currently active NVIDIA DRS profile database to a timestamped `pre-restore-*.nvdrs` safety backup under `Documents\\PotatoGraphics`, verifies that the file is non-empty, and only then imports the selected backup. If the safety backup cannot be created or verified, restore is cancelled without changing driver settings. NVAPI DRS support depends on a compatible NVIDIA driver and Windows 10 or later.
 
 ## Build
 
@@ -60,5 +60,6 @@ GitHub Actions builds and publishes the standalone EXE to the repository's Relea
 
 - Presets write three NVIDIA DRS DWORD settings to the VALORANT application profile: Transparency Supersampling Replay Mode, Driver Controlled LOD Bias Off, and Texture Filtering LOD Bias. Values are based on the HiddenDisplay reference implementation.
 - Preset application first exports a timestamped full DRS backup under `Documents\\PotatoGraphics`.
+- Restore now creates and verifies a timestamped pre-restore backup before importing a saved database.
 - DRS settings and available values can vary by driver version; verify the result in NVIDIA Profile Inspector / NVIDIA Control Panel after applying.
 - If NVAPI is unavailable, the program reports the error and makes no driver changes.
