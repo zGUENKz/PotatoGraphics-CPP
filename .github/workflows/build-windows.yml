@@ -34,7 +34,7 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PotatoGraphics-v0.3.0-Windows-x64
+          name: PotatoGraphics-v0.4.0-Windows-x64
           path: target/x86_64-pc-windows-msvc/release/potato-graphics.exe
           if-no-files-found: error
           retention-days: 30
