@@ -1,6 +1,6 @@
 # Potato Graphics
 
-**v0.5.2 — Riot Client launcher, game watcher, and in-session DRS write protection.**
+**v0.5.3 — one-shot Riot Client launcher and DRS write protection.**
 
 Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-party Rust crates are required to run the release executable.
 
@@ -16,7 +16,7 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 - Automatically export a timestamped full DRS backup before applying a preset.
 - Find the VALORANT executable profile, or create a dedicated `Valorant` profile when needed.
 - Require explicit confirmation before backup or restore operations.
-- Launches the official Riot Client with VALORANT launch parameters and waits for the game process.\n- Watches for VALORANT exit; it does not automate login, click Play, inject code, hide processes, or interact with Vanguard.\n- Blocks NVIDIA preset application and backup restoration while VALORANT is running. The process check must succeed before either operation can write to DRS.\n- Does not edit NVDRSDB0.BIN / NVDRSDB1.BIN directly.
+- Launches the official Riot Client with VALORANT launch parameters and waits for the game process.\n- Watches for VALORANT exit; it does not automate login, click Play, inject code, hide processes, or interact with Vanguard.\n- Blocks NVIDIA preset application and backup restoration while VALORANT is running. Both Riot Client and the VALORANT process must be closed before either operation can write to DRS.\n- Does not edit NVDRSDB0.BIN / NVDRSDB1.BIN directly.
 
 ## Menu
 
