@@ -16,6 +16,7 @@ macro_rules! eprintln {
 }
 
 mod launcher;
+mod win_paths;
 
 const VERSION: &str = "0.6.4";
 
@@ -41,7 +42,7 @@ fn is_profile_not_found(status: i32) -> bool {
 
 #[cfg(windows)]
 mod nvapi {
-    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
+    use std::{os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
     use std::ptr;
     use std::os::raw::c_void;
 
@@ -57,7 +58,8 @@ mod nvapi {
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn LoadLibraryW(name: *const u16) -> Handle;
+        fn LoadLibraryExW(name: *const u16, file: Handle, flags: u32) -> Handle;
+        fn GetLastError() -> u32;
         fn GetProcAddress(module: Handle, name: *const i8) -> *mut c_void;
         fn FreeLibrary(module: Handle) -> i32;
     }
@@ -119,13 +121,20 @@ mod nvapi {
 
     impl Api {
         unsafe fn open() -> Result<Self, String> {
-            let mut module = ptr::null_mut();
-            for name in ["nvapi64.dll", "nvapi.dll"] {
-                let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
-                module = LoadLibraryW(wide.as_ptr());
-                if !module.is_null() { break; }
+            // Resolve NVAPI only from the OS-reported System32 directory and restrict
+            // dependency lookup to System32. No executable-directory/current-directory
+            // or PATH fallback is permitted.
+            let dll_path = crate::win_paths::system32_file("nvapi64.dll")?;
+            let wide: Vec<u16> = dll_path.as_os_str().encode_wide().chain(Some(0)).collect();
+            const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+            let module = LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if module.is_null() {
+                return Err(format!(
+                    "Could not load NVIDIA NVAPI from System32 at {} (Win32 error {}). Safe loading is enforced; no fallback search was attempted.",
+                    dll_path.display(),
+                    GetLastError()
+                ));
             }
-            if module.is_null() { return Err("NVIDIA NVAPI DLL not found. Install/update the NVIDIA driver.".into()); }
             let query_ptr = GetProcAddress(module, b"nvapi_QueryInterface\0".as_ptr() as *const i8);
             if query_ptr.is_null() {
                 FreeLibrary(module);
@@ -510,8 +519,35 @@ fn pause() {
     let mut s = String::new();
     let _ = io::stdin().read_line(&mut s);
 }
-fn show_result(result: Result<(), String>) {
-    match result { Ok(()) => println!("\nOperation completed successfully."), Err(e) => println!("\nERROR: {e}") }
+fn result_exit_code<T, E>(result: &Result<T, E>) -> u8 {
+    if result.is_ok() { 0 } else { 1 }
+}
+
+fn show_result(result: Result<(), String>) -> bool {
+    match result {
+        Ok(()) => {
+            println!("\nOperation completed successfully.");
+            true
+        }
+        Err(error) => {
+            println!("\nERROR: {error}");
+            false
+        }
+    }
+}
+
+fn cli_result(result: Result<(), String>) -> std::process::ExitCode {
+    let success = result_exit_code(&result) == 0;
+    let _ = show_result(result);
+    if success { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE }
+}
+
+fn read_line_or_eof<R: io::BufRead>(reader: &mut R) -> io::Result<Option<String>> {
+    let mut line = String::new();
+    match reader.read_line(&mut line)? {
+        0 => Ok(None),
+        _ => Ok(Some(line)),
+    }
 }
 fn confirm(prompt: &str) -> bool {
     print!("{prompt} [y/N]: ");
@@ -537,11 +573,22 @@ fn menu() {
         println!("[0] Exit");
         print!("Select: ");
         let _ = io::stdout().flush();
-        let mut choice = String::new();
-        if io::stdin().read_line(&mut choice).is_err() {
-            logging::event("stdin read failed while waiting for menu selection");
-            break;
-        }
+        let input = {
+            let stdin = io::stdin();
+            let mut reader = stdin.lock();
+            read_line_or_eof(&mut reader)
+        };
+        let choice = match input {
+            Ok(Some(line)) => line,
+            Ok(None) => {
+                println!("\nInput closed; exiting menu.");
+                break;
+            }
+            Err(error) => {
+                eprintln!("Could not read menu input: {error}");
+                break;
+            }
+        };
         logging::event(&format!("Menu selection: {}", choice.trim()));
         match choice.trim() {
             "1" => { show_result(nvapi::status()); pause(); }
@@ -633,7 +680,7 @@ fn menu() {
         }
     }
 }
-fn main() {
+fn main() -> std::process::ExitCode {
     let _logger_guard = match logging::init() {
         Ok((path, guard)) => {
             logging::event(&format!("Potato Graphics v{VERSION} started"));
@@ -649,39 +696,70 @@ fn main() {
     let command = args.next();
     logging::event(&format!("Execution mode: {}", command.as_deref().unwrap_or("interactive menu")));
     match command.as_deref() {
-        None => menu(),
-        Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|launch|backup|restore|preset low|medium|high]"),
-        Some("version" | "--version") => println!("{VERSION}"),
-        Some("status") => show_result(nvapi::status()),
-        Some("inspect") => show_result(nvapi::inspect_valorant()),
-        Some("launch") => show_result(launcher::launch_client_and_wait_for_game()),
+        None => {
+            menu();
+            std::process::ExitCode::SUCCESS
+        }
+        Some("help" | "--help" | "-h") => {
+            println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|launch|backup|restore|preset low|medium|high]");
+            std::process::ExitCode::SUCCESS
+        }
+        Some("version" | "--version") => {
+            println!("{VERSION}");
+            std::process::ExitCode::SUCCESS
+        }
+        Some("status") => cli_result(nvapi::status()),
+        Some("inspect") => cli_result(nvapi::inspect_valorant()),
+        Some("launch") => cli_result(launcher::launch_client_and_wait_for_game()),
         Some("backup") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
-            show_result(nvapi::backup(&path));
-            println!("Backup path: {}", path.display());
+            let result = nvapi::backup(&path);
+            if result.is_ok() {
+                println!("Backup path: {}", path.display());
+            }
+            cli_result(result)
         }
         Some("preset") => {
-            let preset=args.next().unwrap_or_default().to_ascii_lowercase();
-            let value=preset_lod_value(&preset);
-            if let Some(value)=value {
-                if confirm("Apply VALORANT NVIDIA preset? A safety backup will be created first.") {
-                    match nvapi::apply_preset(value) { Ok(path)=>println!("Preset applied. Backup: {}",path.display()),Err(e)=>show_result(Err(e)) }
+            let preset = args.next().unwrap_or_default().to_ascii_lowercase();
+            match preset_lod_value(&preset) {
+                Some(value) if confirm("Apply VALORANT NVIDIA preset? A safety backup will be created first.") => {
+                    match nvapi::apply_preset(value) {
+                        Ok(path) => {
+                            println!("Preset applied. Safety backup: {}", path.display());
+                            cli_result(Ok(()))
+                        }
+                        Err(error) => cli_result(Err(error)),
+                    }
                 }
-            } else { eprintln!("Preset must be low, medium, or high."); std::process::exit(2); }
+                Some(_) => {
+                    println!("Cancelled; no changes made.");
+                    std::process::ExitCode::SUCCESS
+                }
+                None => {
+                    eprintln!("Preset must be low, medium, or high.");
+                    std::process::ExitCode::from(2)
+                }
+            }
         }
         Some("restore") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
             if confirm("This will import the backup into NVIDIA driver profiles. Continue?") {
-                show_result(nvapi::restore(&path));
-            } else { println!("Cancelled."); }
+                cli_result(nvapi::restore(&path))
+            } else {
+                println!("Cancelled.");
+                std::process::ExitCode::SUCCESS
+            }
         }
-        Some(other) => { eprintln!("Unknown command: {other}"); std::process::exit(2); }
+        Some(other) => {
+            eprintln!("Unknown command: {other}");
+            std::process::ExitCode::from(2)
+        }
     }
 }
-
 #[cfg(test)]
 mod tests {
-    use super::{is_executable_not_found, is_profile_not_found, preset_lod_value, NVAPI_EXECUTABLE_NOT_FOUND, NVAPI_PROFILE_NOT_FOUND};
+    use super::{is_executable_not_found, is_profile_not_found, preset_lod_value, read_line_or_eof, result_exit_code, NVAPI_EXECUTABLE_NOT_FOUND, NVAPI_PROFILE_NOT_FOUND};
+    use std::io;
 
     #[test]
     fn only_the_three_supported_lod_presets_are_exposed() {
@@ -704,5 +782,25 @@ mod tests {
         assert_eq!(NVAPI_PROFILE_NOT_FOUND, -163);
         assert!(is_profile_not_found(-163));
         assert!(!is_profile_not_found(-1));
+    }
+
+    #[test]
+    fn successful_and_failed_operations_have_distinct_exit_codes() {
+        let success: Result<(), &str> = Ok(());
+        let failure: Result<(), &str> = Err("expected test failure");
+        assert_eq!(result_exit_code(&success), 0);
+        assert_eq!(result_exit_code(&failure), 1);
+    }
+
+    #[test]
+    fn closed_stdin_is_reported_as_eof() {
+        let mut input = io::Cursor::new(Vec::<u8>::new());
+        assert_eq!(read_line_or_eof(&mut input).unwrap(), None);
+    }
+
+    #[test]
+    fn menu_input_is_preserved() {
+        let mut input = io::Cursor::new(b"5\n".to_vec());
+        assert_eq!(read_line_or_eof(&mut input).unwrap().as_deref(), Some("5\n"));
     }
 }
