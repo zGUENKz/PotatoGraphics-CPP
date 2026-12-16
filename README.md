@@ -78,4 +78,4 @@ GitHub Actions builds and publishes the standalone Windows x64 executable to Rel
 
 ## Direct3D device detector (not yet in the menu)
 
-`src/detector/` is a read-only ETW monitor for the VALORANT process and its graphics device events. It needs an administrator terminal and has not been tested with VALORANT. Try it with `cargo run --release --example detect`. See [docs/DIRECT3D_DETECTOR.md](docs/DIRECT3D_DETECTOR.md).
+`src/detector/` is a read-only ETW monitor for the VALORANT process and its graphics device events. It needs an administrator terminal. It has had one VALORANT run, in which it reported the process, its Direct3D 11 devices and its exit. Try it with `cargo run --release --example detect`. See [docs/DIRECT3D_DETECTOR.md](docs/DIRECT3D_DETECTOR.md).

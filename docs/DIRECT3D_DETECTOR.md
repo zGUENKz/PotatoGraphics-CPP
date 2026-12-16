@@ -19,8 +19,8 @@ game's main render device (programs may create short-lived probe devices), that
 rendering has started, or that any NVIDIA setting was applied.
 
 Direct3D 12 is not monitored: no D3D12 device event schema was verified. A game
-running on D3D12 would show only DXGI and DxgKrnl events. Which API the current
-VALORANT build uses has not been checked here.
+running on D3D12 would show only DXGI and DxgKrnl events. In the first VALORANT
+run below, the game created D3D11 devices, some of which stayed alive.
 
 State flow: `Idle` -> `MonitoringGraphicsEvents` -> `GraphicsDeviceEventDetected`
 -> `MonitoringStopped`. Detection and the start of monitoring happen together, so
@@ -49,12 +49,32 @@ CI (`.github/workflows/detector.yml`, `windows-latest`) runs the unit tests and 
 live test: a probe process creates a D3D11 device on the WARP software adapter,
 and the detector must report its start, the confirmed device and its exit.
 
-Still to test on real hardware:
+### First VALORANT run (2026-12-16, project owner's PC)
 
-1. `detect.exe` (CI artifact) from an administrator terminal, then launch
-   VALORANT normally. Record every line and the final summary.
-2. Whether Direct3D11 event 3 appears for VALORANT at all.
-3. Whether Vanguard or Riot objects to, or filters, an active ETW session.
+One run of the CI build of `cac5e68`, as administrator. Times are seconds after
+"Process detected".
+
+| Time | Events |
+|---|---|
+| 15.2, 15.3 | Two D3D11 devices, each destroyed within 1 ms |
+| 17.6 | D3D11 device that was not destroyed straight away |
+| 21.5 | DXGI swap chain |
+| 34.2 | D3D11 device destroyed within 2 ms |
+| 53.6 | Another D3D11 device that was not destroyed straight away |
+| 105.1 | One D3D11 device destroyed |
+| 105.7 | Process exited; detector stopped by itself |
+
+`unavailable` was empty; `events_lost`, `events_dropped` and `decode_errors`
+were all 0. Creations and destructions are paired by order and timing, because
+object addresses are not printed. It was not reported whether the game behaved
+normally or showed a Vanguard message.
+
+### Still to test
+
+1. More VALORANT runs, including a full match.
+2. Whether the game behaves normally and Vanguard or Riot shows no objection
+   with an ETW session active.
+3. NVIDIA DRS values before and after a game launch (menu item 5).
 4. Behaviour without administrator rights.
 5. CPU and memory use during a match.
 6. Ctrl+C and closing the window: `logman query -ets` should not list
@@ -103,6 +123,10 @@ match worker.join() {
 The launcher returns a few seconds after the process appears. With the code
 above, Potato Graphics stays open until the game exits or the timeout passes. To
 close earlier, set `cancel` from the callback on the record you want to wait for.
+
+Do not treat the first `D3d11DeviceCreated` as "the game is ready": the first two
+devices in the VALORANT run were destroyed at once. The DXGI swap-chain record is
+a better candidate (21.5 s in that run). This rests on one run, so keep a timeout.
 
 ## HiddenDisplay investigation
 
