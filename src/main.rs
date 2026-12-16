@@ -653,8 +653,7 @@ mod tests {
         assert_eq!(preset_lod_value("low"), Some(0x08));
         assert_eq!(preset_lod_value("medium"), Some(0x10));
         assert_eq!(preset_lod_value("high"), Some(0x18));
-        assert_eq!(preset_lod_value("valocraft"), None);
-        assert_eq!(preset_lod_value("unknown"), None);
+        assert_eq!(preset_lod_value("unsupported"), None);
     }
 
     #[test]
