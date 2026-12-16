@@ -1,4 +1,6 @@
-use std::{env, path::PathBuf, process::Command, thread, time::{Duration, Instant}};
+use std::{env, path::PathBuf, process::Command, sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver}, Arc}, thread::{self, JoinHandle}, time::{Duration, Instant}};
+
+use potato_graphics::detector::{self, DetectorConfig, GraphicsKind, Record};
 
 const GAME_PROCESS: &str = "VALORANT-Win64-Shipping.exe";
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(600);
@@ -68,8 +70,70 @@ pub fn active_blocking_processes() -> Result<Vec<&'static str>, String> {
     Ok(active)
 }
 
-/// Start Riot Client normally, then wait for the real VALORANT game process.
-/// Potato exits only after the game process is observed consistently.
+enum GraphicsMonitorMessage {
+    Ready,
+    SwapChain { pid: u32 },
+    Finished(Result<(), String>),
+}
+
+/// Start a read-only ETW consumer before Riot Client is launched. It observes
+/// Windows graphics events only; it never opens a game handle, injects, hooks,
+/// or changes driver/game files.
+#[cfg(windows)]
+fn start_graphics_monitor() -> Option<(Receiver<GraphicsMonitorMessage>, Arc<AtomicBool>, JoinHandle<()>)> {
+    let (sender, receiver) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = cancel.clone();
+    let worker = thread::spawn(move || {
+        let config = DetectorConfig {
+            timeout: Some(LAUNCH_TIMEOUT + Duration::from_secs(60)),
+            stop_when_target_exits: true,
+            ..DetectorConfig::default()
+        };
+        let result = detector::run(&config, worker_cancel.clone(), |record| match record {
+            Record::Ready => { let _ = sender.send(GraphicsMonitorMessage::Ready); }
+            Record::Graphics { pid, kind: GraphicsKind::DxgiSwapChainCreated, .. } => {
+                let _ = sender.send(GraphicsMonitorMessage::SwapChain { pid: *pid });
+                worker_cancel.store(true, Ordering::SeqCst);
+            }
+            _ => {}
+        }).map(|_| ()).map_err(|error| error.to_string());
+        let _ = sender.send(GraphicsMonitorMessage::Finished(result));
+    });
+
+    match receiver.recv_timeout(Duration::from_secs(8)) {
+        Ok(GraphicsMonitorMessage::Ready) => {
+            println!("Read-only Direct3D/DXGI ETW monitor is ready.");
+            Some((receiver, cancel, worker))
+        }
+        Ok(GraphicsMonitorMessage::Finished(Err(error))) => {
+            println!("Graphics ETW unavailable ({error}); using process-only launch confirmation.");
+            let _ = worker.join();
+            None
+        }
+        Ok(GraphicsMonitorMessage::Finished(Ok(()))) => {
+            println!("Graphics ETW ended during startup; using process-only launch confirmation.");
+            let _ = worker.join();
+            None
+        }
+        Ok(GraphicsMonitorMessage::SwapChain { .. }) => {
+            println!("Graphics event arrived before launch; ignoring ETW monitor.");
+            cancel.store(true, Ordering::SeqCst);
+            let _ = worker.join();
+            None
+        }
+        Err(error) => {
+            println!("Graphics ETW did not become ready ({error}); using process-only launch confirmation.");
+            cancel.store(true, Ordering::SeqCst);
+            let _ = worker.join();
+            None
+        }
+    }
+}
+
+/// Start Riot Client normally. Prefer a real DXGI swap-chain event correlated
+/// to VALORANT; if ETW is unavailable or silent, fall back to stable process
+/// detection rather than guessing that a fixed delay means the game is ready.
 #[cfg(windows)]
 pub fn launch_client_and_wait_for_game() -> Result<(), String> {
     let active = active_blocking_processes()?;
@@ -81,12 +145,19 @@ pub fn launch_client_and_wait_for_game() -> Result<(), String> {
     }
 
     let client = riot_client_path()?;
+    let monitor = start_graphics_monitor();
     println!("Riot Client: {}", client.display());
     println!("Starting the official Riot Client...");
-    Command::new(&client)
+    if let Err(error) = Command::new(&client)
         .args(["--launch-product=valorant", "--launch-patchline=live"])
         .spawn()
-        .map_err(|e| format!("Could not start Riot Client: {e}"))?;
+    {
+        if let Some((_, cancel, worker)) = monitor {
+            cancel.store(true, Ordering::SeqCst);
+            let _ = worker.join();
+        }
+        return Err(format!("Could not start Riot Client: {error}"));
+    }
 
     println!("Riot Client started. Sign in and press Play in the official client.");
     println!("Waiting up to 10 minutes for {GAME_PROCESS}...");
@@ -94,23 +165,84 @@ pub fn launch_client_and_wait_for_game() -> Result<(), String> {
     let mut stable_checks = 0u8;
 
     while started.elapsed() < LAUNCH_TIMEOUT {
-        if process_is_running(GAME_PROCESS)? {
-            stable_checks = stable_checks.saturating_add(1);
-            if stable_checks >= REQUIRED_STABLE_CHECKS {
-                println!("Detected {GAME_PROCESS} for {REQUIRED_STABLE_CHECKS} consecutive checks.");
-                println!("VALORANT launch confirmed. Potato Graphics can now exit.");
-                return Ok(());
+        match process_is_running(GAME_PROCESS) {
+            Ok(true) => {
+                stable_checks = stable_checks.saturating_add(1);
+                if stable_checks >= REQUIRED_STABLE_CHECKS {
+                    println!("Detected {GAME_PROCESS} for {REQUIRED_STABLE_CHECKS} consecutive checks.");
+                    break;
+                }
             }
-        } else {
-            stable_checks = 0;
+            Ok(false) => stable_checks = 0,
+            Err(error) => {
+                if let Some((_, cancel, worker)) = monitor {
+                    cancel.store(true, Ordering::SeqCst);
+                    let _ = worker.join();
+                }
+                return Err(error);
+            }
         }
         thread::sleep(POLL_INTERVAL);
     }
 
-    Err(format!(
-        "Timed out after {} seconds waiting for {GAME_PROCESS}. Riot Client was left running; Potato Graphics will stay open. Check the Riot Client and press Play, then try again.",
-        LAUNCH_TIMEOUT.as_secs()
-    ))
+    if stable_checks < REQUIRED_STABLE_CHECKS {
+        if let Some((_, cancel, worker)) = monitor {
+            cancel.store(true, Ordering::SeqCst);
+            let _ = worker.join();
+        }
+        return Err(format!(
+            "Timed out after {} seconds waiting for {GAME_PROCESS}. Riot Client was left running; Potato Graphics will stay open. Check the Riot Client and press Play, then try again.",
+            LAUNCH_TIMEOUT.as_secs()
+        ));
+    }
+
+    if let Some((receiver, cancel, worker)) = monitor {
+        println!("Waiting for a VALORANT DXGI swap-chain event (up to 30 seconds)...");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut swap_chain_pid = None;
+        let mut monitor_ended = false;
+        while Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match receiver.recv_timeout(remaining.min(Duration::from_millis(250))) {
+                Ok(GraphicsMonitorMessage::SwapChain { pid }) => {
+                    swap_chain_pid = Some(pid);
+                    break;
+                }
+                Ok(GraphicsMonitorMessage::Finished(result)) => {
+                    if let Err(error) = result {
+                        println!("Graphics ETW stopped ({error}).");
+                    }
+                    monitor_ended = true;
+                    break;
+                }
+                Ok(GraphicsMonitorMessage::Ready) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    monitor_ended = true;
+                    break;
+                }
+            }
+        }
+        cancel.store(true, Ordering::SeqCst);
+        let _ = worker.join();
+
+        if let Some(pid) = swap_chain_pid {
+            println!("DXGI swap-chain event observed for VALORANT PID {pid}.");
+            println!("Graphics initialization milestone confirmed. Potato Graphics can now exit.");
+            return Ok(());
+        }
+
+        if !process_is_running(GAME_PROCESS)? {
+            return Err("VALORANT exited before a DXGI swap-chain event was observed. Potato Graphics will remain open.".into());
+        }
+        println!(
+            "{}; falling back to stable process detection.",
+            if monitor_ended { "ETW monitoring ended without a DXGI event" } else { "No DXGI event was observed within 30 seconds" }
+        );
+    }
+
+    println!("VALORANT launch confirmed by process detection. Potato Graphics can now exit.");
+    Ok(())
 }
 
 #[cfg(not(windows))]
