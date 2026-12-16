@@ -471,7 +471,7 @@ fn menu() {
                     match nvapi::apply_preset(value) {
                         Ok(path) => {
                             println!("Preset applied. Safety backup: {}", path.display());
-                            match launcher::launch_client_and_exit() {
+                            match launcher::launch_client_and_wait_for_game() {
                                 Ok(()) => { println!("Potato Graphics is closing."); return; }
                                 Err(e) => println!("ERROR: {e}"),
                             }
@@ -500,7 +500,7 @@ fn main() {
         Some("version" | "--version") => println!("{VERSION}"),
         Some("status") => show_result(nvapi::status()),
         Some("inspect") => show_result(nvapi::inspect_valorant()),
-        Some("launch") => show_result(launcher::launch_client_and_exit()),
+        Some("launch") => show_result(launcher::launch_client_and_wait_for_game()),
         Some("backup") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
             show_result(nvapi::backup(&path));
