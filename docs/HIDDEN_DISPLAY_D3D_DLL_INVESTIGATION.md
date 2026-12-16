@@ -55,7 +55,7 @@ To identify the exact implementation, the next useful evidence is the exact Hidd
 ## Safe engineering direction for Potato Graphics
 
 - Keep the NVAPI DRS path supported and transparent.
-- Use read-only DRS snapshots at distinct launch milestones and record the resolved profile plus all target setting values.
+- Use read-only DRS snapshots at 0, 20, 25, and 30 seconds after VALORANT process detection and record the resolved profile plus all target setting values. These checkpoints are time-based approximations of the supplied log, not a D3D-device detector.
 - Do not lock, rename, replace, deny access to, or interfere with NVIDIA DLLs or Vanguard. Such behavior can interfere with driver/game security and is not a safe persistence mechanism to reproduce.
 - Do not describe process detection or a fixed delay as Direct3D device detection.
 - A genuine Direct3D-device milestone requires a documented, read-only telemetry source (for example, a validated Windows graphics ETW provider/event schema) or an explicitly supported application signal. Validate the provider and event schema before implementing it; do not guess event IDs.
