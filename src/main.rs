@@ -1,9 +1,23 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+mod logging;
+
+macro_rules! println {
+    () => {{ crate::logging::console_line(""); }};
+    ($($arg:tt)*) => {{ crate::logging::console_line(&format!($($arg)*)); }};
+}
+macro_rules! print {
+    ($($arg:tt)*) => {{ crate::logging::console_print(&format!($($arg)*)); }};
+}
+macro_rules! eprintln {
+    () => {{ crate::logging::console_error_line(""); }};
+    ($($arg:tt)*) => {{ crate::logging::console_error_line(&format!($($arg)*)); }};
+}
+
 mod launcher;
 
-const VERSION: &str = "0.6.3";
+const VERSION: &str = "0.6.4";
 
 const NVAPI_EXECUTABLE_NOT_FOUND: i32 = -166;
 const NVAPI_PROFILE_NOT_FOUND: i32 = -163;
@@ -503,7 +517,9 @@ fn confirm(prompt: &str) -> bool {
     print!("{prompt} [y/N]: ");
     let _ = io::stdout().flush();
     let mut answer = String::new();
-    io::stdin().read_line(&mut answer).is_ok() && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    let accepted = io::stdin().read_line(&mut answer).is_ok() && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+    logging::event(&format!("Confirmation '{}': {}", prompt, if accepted { "YES" } else { "NO" }));
+    accepted
 }
 fn menu() {
     loop {
@@ -522,7 +538,11 @@ fn menu() {
         print!("Select: ");
         let _ = io::stdout().flush();
         let mut choice = String::new();
-        if io::stdin().read_line(&mut choice).is_err() { break; }
+        if io::stdin().read_line(&mut choice).is_err() {
+            logging::event("stdin read failed while waiting for menu selection");
+            break;
+        }
+        logging::event(&format!("Menu selection: {}", choice.trim()));
         match choice.trim() {
             "1" => { show_result(nvapi::status()); pause(); }
             "2" => {
@@ -553,6 +573,7 @@ fn menu() {
                 let _ = io::stdout().flush();
                 let mut selected=String::new();
                 let _ = io::stdin().read_line(&mut selected);
+                logging::event(&format!("Preset menu selection: {}", selected.trim()));
                 let (label,value)=match selected.trim() {
                     "1"=>("Low",0x08),"2"=>("Medium",0x10),"3"=>("High",0x18),
                     _=>{println!("Cancelled; no settings changed.");pause();continue;}
@@ -581,6 +602,7 @@ fn menu() {
                 let _ = io::stdout().flush();
                 let mut selected = String::new();
                 let _ = io::stdin().read_line(&mut selected);
+                logging::event(&format!("Auto-launch preset selection: {}", selected.trim()));
                 let (label, value) = match selected.trim() {
                     "1" => ("Low", 0x08), "2" => ("Medium", 0x10),
                     "3" => ("High", 0x18),
@@ -612,8 +634,21 @@ fn menu() {
     }
 }
 fn main() {
+    let _logger_guard = match logging::init() {
+        Ok((path, guard)) => {
+            logging::event(&format!("Potato Graphics v{VERSION} started"));
+            println!("Log file: {}", path.display());
+            Some(guard)
+        }
+        Err(error) => {
+            eprintln!("WARNING: Could not create log file: {error}");
+            None
+        }
+    };
     let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
+    let command = args.next();
+    logging::event(&format!("Execution mode: {}", command.as_deref().unwrap_or("interactive menu")));
+    match command.as_deref() {
         None => menu(),
         Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|launch|backup|restore|preset low|medium|high]"),
         Some("version" | "--version") => println!("{VERSION}"),
