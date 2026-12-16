@@ -11,7 +11,7 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 - Export and restore NVIDIA driver profile backups.
 - Apply VALORANT Low / Medium / High LOD presets through NVIDIA DRS.
 - Set Antialiasing - Transparency Supersampling to `0x08` (Replay Mode All) and Driver Controlled LOD Bias to `0x00`.
-- Automatically export a timestamped full DRS backup before applying a preset.
+- Automatically export and verify a non-empty timestamped full DRS backup before applying a preset.
 - Verify all three requested DRS values again in a **new DRS session** after saving, rather than relying only on same-session readback.
 - Launch the official Riot Client and wait for `VALORANT-Win64-Shipping.exe` to appear for three consecutive checks before Potato Graphics exits.
 - Keep Potato Graphics open and show a timeout error if the game process does not appear within 10 minutes.
