@@ -23,6 +23,9 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Run unit tests
+        run: cargo test --target x86_64-pc-windows-msvc
+
       - name: Build standalone executable
         run: cargo build --release --target x86_64-pc-windows-msvc
 
