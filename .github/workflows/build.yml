@@ -26,16 +26,14 @@ jobs:
       - name: Run unit tests
         run: cargo test --target x86_64-pc-windows-msvc
 
-      - name: Run unit tests
-        run: cargo test --target x86_64-pc-windows-msvc
-
       - name: Build standalone executables
         run: cargo build --release --target x86_64-pc-windows-msvc --bins --examples
 
-      - name: Stage release executable
+      - name: Stage release executables
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/potato-graphics.exe dist/potato-graphics.exe
           Copy-Item target/x86_64-pc-windows-msvc/release/potato-graphics.exe dist/potato-graphics-windows-x64.exe
           Copy-Item target/x86_64-pc-windows-msvc/release/examples/detect.exe dist/potato-graphics-detector-windows-x64.exe
 
@@ -44,15 +42,34 @@ jobs:
         with:
           name: potato-graphics-windows-x64
           path: |
+            dist/potato-graphics.exe
             dist/potato-graphics-windows-x64.exe
             dist/potato-graphics-detector-windows-x64.exe
           if-no-files-found: error
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Publish versioned GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/potato-graphics-windows-x64.exe
+            dist/potato-graphics.exe
             dist/potato-graphics-detector-windows-x64.exe
+          overwrite_files: true
           generate_release_notes: true
+
+      - name: Update rolling Latest Release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          target_commitish: main
+          name: Potato Graphics - Latest
+          body: |
+            Latest Windows x64 standalone build of Potato Graphics.
+
+            Includes the main application with persistent diagnostic logs and the optional read-only Direct3D ETW detector. No Rust installation is required to run either executable.
+          files: |
+            dist/potato-graphics.exe
+            dist/potato-graphics-detector-windows-x64.exe
+          overwrite_files: true
+          prerelease: false
