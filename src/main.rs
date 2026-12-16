@@ -2,7 +2,6 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 mod launcher;
-#[cfg(windows)]
 mod win_paths;
 
 const VERSION: &str = "0.6.2";
@@ -87,7 +86,8 @@ mod nvapi {
             // PATH, or the legacy 32-bit NVAPI name.
             let dll_path = crate::win_paths::system32_file("nvapi64.dll")?;
             let wide: Vec<u16> = dll_path.as_os_str().encode_wide().chain(Some(0)).collect();
-            let module = LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), 0x0000_0800);
+            const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+            let module = LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
             if module.is_null() {
                 return Err(format!(
                     "Could not load NVIDIA NVAPI from System32 at {} (Win32 error {}).                      The safe System32-only DLL loading policy is enforced; no fallback search was attempted.",
@@ -448,7 +448,7 @@ fn menu() {
             let mut reader = stdin.lock();
             read_line_or_eof(&mut reader)
         };
-        let mut choice = match input {
+        let choice = match input {
             Ok(Some(line)) => line,
             Ok(None) => {
                 println!("\nInput closed; exiting menu.");
