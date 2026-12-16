@@ -18,10 +18,11 @@ macro_rules! eprintln {
 mod launcher;
 mod win_paths;
 
-const VERSION: &str = "0.6.6";
+const VERSION: &str = "0.6.7";
 
 const NVAPI_EXECUTABLE_NOT_FOUND: i32 = -166;
 const NVAPI_PROFILE_NOT_FOUND: i32 = -163;
+const NVAPI_SETTING_NOT_FOUND: i32 = -160;
 
 fn preset_lod_value(preset: &str) -> Option<u32> {
     match preset {
@@ -232,6 +233,7 @@ mod nvapi {
             if let Some(parent)=backup.parent() { std::fs::create_dir_all(parent).map_err(|e|e.to_string())?; }
             let backup_wide=Self::wide_path(&backup)?;
             let mut target_profile_name = String::new();
+            let mut profile_structure_changed = false;
             self.with_session(|session| unsafe {
                 let backup_status=(self.save_file)(session,backup_wide.as_ptr());
                 if backup_status!=0 { return Err(format!("Automatic safety backup failed: {backup_status}. No settings were changed.")); }
@@ -313,6 +315,7 @@ mod nvapi {
                     }
                     let status=(self.create_application)(session,profile,&new_app);
                     if status!=0 { return Err(format!("DRS_CreateApplication in Valorant profile failed: {status}. Safety backup: {}",backup.display())); }
+                    profile_structure_changed = true;
                     target_profile_name="Valorant".to_string();
                     println!("Created/selected dedicated Valorant profile for the executable.");
                 } else {
@@ -325,19 +328,48 @@ mod nvapi {
                     target_profile_name=String::from_utf16_lossy(&raw_name[..name_len]);
                 }
 
-                let settings=[(0x10D48A85u32,0x08u32),(0x00638E8Fu32,0u32),(0x00738E8Fu32,lod_value)];
-                for (id,value) in settings {
-                    let mut setting:DrsSetting=std::mem::zeroed();
-                    setting.version=(std::mem::size_of::<DrsSetting>() as u32)|(1<<16);
-                    setting.setting_id=id;
-                    setting.setting_type=0;
-                    setting.setting_location=0;
-                    setting.current=DrsValue{dword:value};
-                    let status=(self.set_setting)(session,profile,&setting);
-                    if status!=0 { return Err(format!("DRS_SetSetting failed for 0x{id:08X}: {status}. Safety backup: {}",backup.display())); }
+                let settings=[
+                    (0x10D48A85u32,0x08u32,"Antialiasing - Transparency Supersampling"),
+                    (0x00638E8Fu32,0u32,"Driver Controlled LOD Bias"),
+                    (0x00738E8Fu32,lod_value,"Texture filtering - LOD Bias"),
+                ];
+                let mut settings_changed = profile_structure_changed;
+                for (id,value,label) in settings {
+                    let mut current:DrsSetting=std::mem::zeroed();
+                    current.version=(std::mem::size_of::<DrsSetting>() as u32)|(1<<16);
+                    let read_status=(self.get_setting)(session,profile,id,&mut current);
+                    let needs_write = match read_status {
+                        0 => {
+                            let current_value=std::ptr::addr_of!(current.current).read_unaligned().dword;
+                            current_value != value
+                        }
+                        super::NVAPI_SETTING_NOT_FOUND => true,
+                        other => {
+                            return Err(format!("DRS_GetSetting failed before applying 0x{id:08X}: {other}. No setting write was attempted. Safety backup: {}",backup.display()));
+                        }
+                    };
+                    if needs_write {
+                        let mut setting:DrsSetting=std::mem::zeroed();
+                        setting.version=(std::mem::size_of::<DrsSetting>() as u32)|(1<<16);
+                        setting.setting_id=id;
+                        setting.setting_type=0;
+                        setting.setting_location=0;
+                        setting.current=DrsValue{dword:value};
+                        let status=(self.set_setting)(session,profile,&setting);
+                        if status!=0 { return Err(format!("DRS_SetSetting failed for 0x{id:08X}: {status}. Safety backup: {}",backup.display())); }
+                        println!("Updated {label} [0x{id:08X}] to 0x{value:08X}.");
+                        settings_changed = true;
+                    } else {
+                        println!("{label} [0x{id:08X}] already equals 0x{value:08X}; no write needed.");
+                    }
                 }
-                let status=(self.save)(session);
-                if status!=0 { return Err(format!("DRS_SaveSettings failed: {status}. Safety backup: {}",backup.display())); }
+                if settings_changed {
+                    let status=(self.save)(session);
+                    if status!=0 { return Err(format!("DRS_SaveSettings failed: {status}. Safety backup: {}",backup.display())); }
+                    println!("NVIDIA DRS profile changes saved.");
+                } else {
+                    println!("All requested DRS values already match. Skipped DRS_SaveSettings to avoid an unnecessary driver-profile change.");
+                }
                 Ok(())
             })?;
 
