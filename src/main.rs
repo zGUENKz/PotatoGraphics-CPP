@@ -175,6 +175,7 @@ mod nvapi {
             let backup=super::default_backup().parent().unwrap_or(Path::new(".")).join(format!("pre-preset-{stamp}.nvdrs"));
             if let Some(parent)=backup.parent() { std::fs::create_dir_all(parent).map_err(|e|e.to_string())?; }
             let backup_wide=Self::wide_path(&backup)?;
+            let mut target_profile_name = String::new();
             self.with_session(|session| unsafe {
                 let backup_status=(self.save_file)(session,backup_wide.as_ptr());
                 if backup_status!=0 { return Err(format!("Automatic safety backup failed: {backup_status}. No settings were changed.")); }
@@ -202,7 +203,6 @@ mod nvapi {
                     use_fallback_profile=current_profile_name.eq_ignore_ascii_case("_GLOBAL_DRIVER_PROFILE");
                 }
 
-                let target_profile_name;
                 if use_fallback_profile {
                     let fallback_name=wide_array("Valorant");
                     let profile_status=(self.find_profile)(session,fallback_name.as_ptr(),&mut profile);
