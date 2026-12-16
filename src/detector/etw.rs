@@ -354,10 +354,12 @@ impl Fields for RecordFields<'_> {
     }
 
     fn text(&self, name: &str) -> Option<String> {
-        let units: Vec<u16> = self
-            .raw(name)?
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        let data = self.raw(name)?;
+        let units: Vec<u16> = data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
             .take_while(|&c| c != 0)
             .collect();
         Some(String::from_utf16_lossy(&units))
