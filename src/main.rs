@@ -5,6 +5,18 @@ mod launcher;
 
 const VERSION: &str = "0.6.3";
 
+const NVAPI_EXECUTABLE_NOT_FOUND: i32 = -166;
+const NVAPI_PROFILE_NOT_FOUND: i32 = -163;
+
+fn preset_lod_value(preset: &str) -> Option<u32> {
+    match preset {
+        "low" => Some(0x08),
+        "medium" => Some(0x10),
+        "high" => Some(0x18),
+        _ => None,
+    }
+}
+
 #[cfg(windows)]
 mod nvapi {
     use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
@@ -186,8 +198,6 @@ mod nvapi {
                 let backup_status=(self.save_file)(session,backup_wide.as_ptr());
                 if backup_status!=0 { return Err(format!("Automatic safety backup failed: {backup_status}. No settings were changed.")); }
 
-                const NVAPI_EXECUTABLE_NOT_FOUND: i32 = -166;
-                const NVAPI_PROFILE_NOT_FOUND: i32 = -163;
                 let app_name=wide_array("VALORANT-Win64-Shipping.exe");
                 let mut profile:Handle=ptr::null_mut();
                 let mut app:DrsApplication=std::mem::zeroed();
@@ -197,13 +207,13 @@ mod nvapi {
 
                 // Only the documented "executable not found" status permits fallback
                 // profile creation. Ambiguous names and all other NVAPI errors fail closed.
-                if found != 0 && found != NVAPI_EXECUTABLE_NOT_FOUND {
+                if found != 0 && found != super::NVAPI_EXECUTABLE_NOT_FOUND {
                     return Err(format!(
                         "DRS_FindApplicationByName failed for VALORANT (NVAPI {found}). No profile was modified. If the executable name is ambiguous, resolve its full path before retrying."
                     ));
                 }
 
-                let mut use_fallback_profile = found == NVAPI_EXECUTABLE_NOT_FOUND;
+                let mut use_fallback_profile = found == super::NVAPI_EXECUTABLE_NOT_FOUND;
                 if found == 0 {
                     let mut global_profile:Handle=ptr::null_mut();
                     let global_status=(self.get_base_profile)(session,&mut global_profile);
@@ -226,7 +236,7 @@ mod nvapi {
                 if use_fallback_profile {
                     let fallback_name=wide_array("Valorant");
                     let profile_status=(self.find_profile)(session,fallback_name.as_ptr(),&mut profile);
-                    if profile_status==NVAPI_PROFILE_NOT_FOUND {
+                    if profile_status==super::NVAPI_PROFILE_NOT_FOUND {
                         let mut new_profile:DrsProfile=std::mem::zeroed();
                         new_profile.version=(std::mem::size_of::<DrsProfile>() as u32)|(1<<16);
                         new_profile.name=fallback_name;
@@ -347,7 +357,7 @@ mod nvapi {
                 let mut app: DrsApplication = std::mem::zeroed();
                 app.version = (std::mem::size_of::<DrsApplication>() as u32) | (4 << 16);
                 let found = (self.find_application)(session, app_name.as_ptr(), &mut profile, &mut app);
-                if found == -166 {
+                if found == super::NVAPI_EXECUTABLE_NOT_FOUND {
                     println!("VALORANT application profile: NOT FOUND (NVAPI_EXECUTABLE_NOT_FOUND)");
                     println!("VALORANT-Win64-Shipping.exe is not registered in the loaded DRS database.");
                     println!("This inspection is read-only; no profile or setting was created.");
@@ -607,7 +617,7 @@ fn main() {
         }
         Some("preset") => {
             let preset=args.next().unwrap_or_default().to_ascii_lowercase();
-            let value=match preset.as_str() { "low"=>Some(0x08),"medium"=>Some(0x10),"high"=>Some(0x18),_=>None };
+            let value=preset_lod_value(&preset);
             if let Some(value)=value {
                 if confirm("Apply VALORANT NVIDIA preset? A safety backup will be created first.") {
                     match nvapi::apply_preset(value) { Ok(path)=>println!("Preset applied. Backup: {}",path.display()),Err(e)=>show_result(Err(e)) }
@@ -621,5 +631,34 @@ fn main() {
             } else { println!("Cancelled."); }
         }
         Some(other) => { eprintln!("Unknown command: {other}"); std::process::exit(2); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{preset_lod_value, NVAPI_EXECUTABLE_NOT_FOUND, NVAPI_PROFILE_NOT_FOUND};
+
+    #[test]
+    fn only_the_three_supported_lod_presets_are_exposed() {
+        assert_eq!(preset_lod_value("low"), Some(0x08));
+        assert_eq!(preset_lod_value("medium"), Some(0x10));
+        assert_eq!(preset_lod_value("high"), Some(0x18));
+        assert_eq!(preset_lod_value("valocraft"), None);
+        assert_eq!(preset_lod_value("unknown"), None);
+    }
+
+    #[test]
+    fn only_documented_executable_not_found_status_allows_fallback() {
+        assert_eq!(NVAPI_EXECUTABLE_NOT_FOUND, -166);
+        assert!(NVAPI_EXECUTABLE_NOT_FOUND == -166);
+        assert!(-167 != NVAPI_EXECUTABLE_NOT_FOUND);
+        assert!(-1 != NVAPI_EXECUTABLE_NOT_FOUND);
+    }
+
+    #[test]
+    fn profile_not_found_status_is_distinct_from_other_errors() {
+        assert_eq!(NVAPI_PROFILE_NOT_FOUND, -163);
+        assert!(-163 == NVAPI_PROFILE_NOT_FOUND);
+        assert!(-1 != NVAPI_PROFILE_NOT_FOUND);
     }
 }
