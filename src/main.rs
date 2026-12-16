@@ -17,6 +17,14 @@ fn preset_lod_value(preset: &str) -> Option<u32> {
     }
 }
 
+fn is_executable_not_found(status: i32) -> bool {
+    status == NVAPI_EXECUTABLE_NOT_FOUND
+}
+
+fn is_profile_not_found(status: i32) -> bool {
+    status == NVAPI_PROFILE_NOT_FOUND
+}
+
 #[cfg(windows)]
 mod nvapi {
     use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
@@ -197,6 +205,8 @@ mod nvapi {
             self.with_session(|session| unsafe {
                 let backup_status=(self.save_file)(session,backup_wide.as_ptr());
                 if backup_status!=0 { return Err(format!("Automatic safety backup failed: {backup_status}. No settings were changed.")); }
+                let backup_size=std::fs::metadata(&backup).map_err(|e|format!("Automatic safety backup verification failed: {e}. No settings were changed."))?.len();
+                if backup_size==0 { return Err("Automatic safety backup is empty. No settings were changed.".into()); }
 
                 let app_name=wide_array("VALORANT-Win64-Shipping.exe");
                 let mut profile:Handle=ptr::null_mut();
@@ -207,13 +217,13 @@ mod nvapi {
 
                 // Only the documented "executable not found" status permits fallback
                 // profile creation. Ambiguous names and all other NVAPI errors fail closed.
-                if found != 0 && found != super::NVAPI_EXECUTABLE_NOT_FOUND {
+                if found != 0 && !super::is_executable_not_found(found) {
                     return Err(format!(
                         "DRS_FindApplicationByName failed for VALORANT (NVAPI {found}). No profile was modified. If the executable name is ambiguous, resolve its full path before retrying."
                     ));
                 }
 
-                let mut use_fallback_profile = found == super::NVAPI_EXECUTABLE_NOT_FOUND;
+                let mut use_fallback_profile = super::is_executable_not_found(found);
                 if found == 0 {
                     let mut global_profile:Handle=ptr::null_mut();
                     let global_status=(self.get_base_profile)(session,&mut global_profile);
@@ -236,7 +246,7 @@ mod nvapi {
                 if use_fallback_profile {
                     let fallback_name=wide_array("Valorant");
                     let profile_status=(self.find_profile)(session,fallback_name.as_ptr(),&mut profile);
-                    if profile_status==super::NVAPI_PROFILE_NOT_FOUND {
+                    if super::is_profile_not_found(profile_status) {
                         let mut new_profile:DrsProfile=std::mem::zeroed();
                         new_profile.version=(std::mem::size_of::<DrsProfile>() as u32)|(1<<16);
                         new_profile.name=fallback_name;
@@ -357,7 +367,7 @@ mod nvapi {
                 let mut app: DrsApplication = std::mem::zeroed();
                 app.version = (std::mem::size_of::<DrsApplication>() as u32) | (4 << 16);
                 let found = (self.find_application)(session, app_name.as_ptr(), &mut profile, &mut app);
-                if found == super::NVAPI_EXECUTABLE_NOT_FOUND {
+                if super::is_executable_not_found(found) {
                     println!("VALORANT application profile: NOT FOUND (NVAPI_EXECUTABLE_NOT_FOUND)");
                     println!("VALORANT-Win64-Shipping.exe is not registered in the loaded DRS database.");
                     println!("This inspection is read-only; no profile or setting was created.");
@@ -636,7 +646,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{preset_lod_value, NVAPI_EXECUTABLE_NOT_FOUND, NVAPI_PROFILE_NOT_FOUND};
+    use super::{is_executable_not_found, is_profile_not_found, preset_lod_value, NVAPI_EXECUTABLE_NOT_FOUND, NVAPI_PROFILE_NOT_FOUND};
 
     #[test]
     fn only_the_three_supported_lod_presets_are_exposed() {
@@ -650,15 +660,15 @@ mod tests {
     #[test]
     fn only_documented_executable_not_found_status_allows_fallback() {
         assert_eq!(NVAPI_EXECUTABLE_NOT_FOUND, -166);
-        assert!(NVAPI_EXECUTABLE_NOT_FOUND == -166);
-        assert!(-167 != NVAPI_EXECUTABLE_NOT_FOUND);
-        assert!(-1 != NVAPI_EXECUTABLE_NOT_FOUND);
+        assert!(is_executable_not_found(-166));
+        assert!(!is_executable_not_found(-167));
+        assert!(!is_executable_not_found(-1));
     }
 
     #[test]
     fn profile_not_found_status_is_distinct_from_other_errors() {
         assert_eq!(NVAPI_PROFILE_NOT_FOUND, -163);
-        assert!(-163 == NVAPI_PROFILE_NOT_FOUND);
-        assert!(-1 != NVAPI_PROFILE_NOT_FOUND);
+        assert!(is_profile_not_found(-163));
+        assert!(!is_profile_not_found(-1));
     }
 }
