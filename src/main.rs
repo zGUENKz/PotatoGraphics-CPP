@@ -78,6 +78,7 @@ mod nvapi {
     #[repr(C, packed(4))]
     struct DrsProfile { version:u32, name:[u16;2048], gpu_support:u32, is_predefined:u32, app_count:u32, setting_count:u32 }
 
+    #[derive(Clone, Copy)]
     #[repr(C, packed(4))]
     struct DrsApplication {
         version:u32, is_predefined:u32, app_name:[u16;2048], friendly_name:[u16;2048],
@@ -290,10 +291,20 @@ mod nvapi {
                         }
                     }
 
-                    let mut new_app:DrsApplication=std::mem::zeroed();
-                    new_app.version=(std::mem::size_of::<DrsApplication>() as u32)|(4<<16);
-                    new_app.app_name=app_name;
-                    new_app.friendly_name=wide_array("VALORANT");
+                    // When moving an existing executable out of Global, preserve its
+                    // complete DRS application record (launcher, file-in-folder,
+                    // flags and command line) instead of rebuilding a partial record.
+                    // For an executable not registered anywhere, initialize a clean record.
+                    let mut new_app: DrsApplication = if found == 0 {
+                        app
+                    } else {
+                        std::mem::zeroed()
+                    };
+                    new_app.version = (std::mem::size_of::<DrsApplication>() as u32) | (4 << 16);
+                    if found != 0 {
+                        new_app.app_name = app_name;
+                        new_app.friendly_name = wide_array("VALORANT");
+                    }
                     let status=(self.create_application)(session,profile,&new_app);
                     if status!=0 { return Err(format!("DRS_CreateApplication in Valorant profile failed: {status}. Safety backup: {}",backup.display())); }
                     target_profile_name="Valorant".to_string();
