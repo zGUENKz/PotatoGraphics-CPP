@@ -65,10 +65,6 @@ pub fn active_blocking_processes() -> Result<Vec<&'static str>, String> {
     Ok(active)
 }
 
-pub fn game_is_running() -> Result<bool, String> {
-    process_is_running(GAME_PROCESS)
-}
-
 /// Start Riot Client normally, then wait for the real VALORANT game process.
 /// Potato exits only after the game process is observed consistently.
 #[cfg(windows)]
