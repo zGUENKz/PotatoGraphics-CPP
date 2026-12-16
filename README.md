@@ -1,6 +1,6 @@
 # Potato Graphics
 
-**v0.6.2 — DRS fresh-session verification and VALORANT-aware auto-exit.**
+**v0.6.3 — VALORANT profile resolution, fresh-session DRS verification, and read-only launch audit.**
 
 Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-party Rust crates are required to run the release executable.
 
@@ -9,7 +9,7 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 - Detect and initialize the NVIDIA NVAPI runtime.
 - Inspect the VALORANT application profile without changing it.
 - Export and restore NVIDIA driver profile backups.
-- Apply VALORANT Low / Medium / High LOD presets through NVIDIA DRS.
+- Apply VALORANT Low / Medium / High / ValoCraft LOD presets through NVIDIA DRS.
 - Set Antialiasing - Transparency Supersampling to `0x08` (Replay Mode All) and Driver Controlled LOD Bias to `0x00`.
 - Automatically export a timestamped full DRS backup before applying a preset.
 - Verify all three requested DRS values again in a **new DRS session** after saving, rather than relying only on same-session readback.
@@ -30,6 +30,7 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 6. Launch Riot Client (wait for VALORANT, then exit)
 7. Apply preset + wait for VALORANT (auto-exit)
 8. About
+9. Launch VALORANT + delayed DRS audit (read-only)
 0. Exit
 
 ## Commands
@@ -42,6 +43,7 @@ potato-graphics.exe backup "D:\\Backups\\nvidia.nvdrs"
 potato-graphics.exe preset low
 potato-graphics.exe preset medium
 potato-graphics.exe preset high
+potato-graphics.exe preset valocraft
 potato-graphics.exe launch
 potato-graphics.exe launch-audit
 potato-graphics.exe restore
@@ -72,7 +74,7 @@ Fully exit Riot Client (including its background UI processes) and VALORANT befo
 
 ## Post-launch DRS audit
 
-Use `launch-audit` (or menu option 9) to start Riot Client normally, wait until the real VALORANT game process is detected, then wait 25 seconds and inspect the owning NVIDIA profile plus the three stored setting values in a fresh DRS session. The 20/25/30-second checkpoints are based on the intervals in the user's HiddenDisplay logs between process detection, the Direct3D-device message, and DLL-access-restored message. Potato Graphics does **not** claim to detect Direct3D device creation; these are time-based checkpoints only.
+Use `launch-audit` (or menu option 9) to start Riot Client normally, wait until the real VALORANT game process is detected, then inspect the owning NVIDIA profile plus the three stored setting values in fresh DRS sessions at 0, 20, 25, and 30 seconds. The 20/25/30-second checkpoints are based on the intervals in the user's HiddenDisplay logs between process detection, the Direct3D-device message, and DLL-access-restored message. Potato Graphics does **not** claim to detect Direct3D device creation; these are time-based checkpoints only.
 
 This audit is read-only: it does not write settings, lock or replace NVIDIA DLLs, modify Vanguard, or prevent another component from changing the profile. It records the values visible through NVAPI DRS at the audit time. A mismatch indicates that the stored profile values differ after launch and warrants further diagnosis; a match does not prove that the game consumed the settings or that they cannot change later.
 
