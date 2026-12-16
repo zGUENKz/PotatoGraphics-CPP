@@ -609,7 +609,6 @@ pub(super) fn run(
     let mut tracker = Tracker::new(&config.target_image);
     let started = Instant::now();
     let mut session_error = None;
-    on_record(&Record::Ready);
     let reason = match running_pids(&config.target_image) {
         Err(error) => {
             session_error = Some(error);
@@ -622,6 +621,9 @@ pub(super) fn run(
                     .iter()
                     .for_each(&mut on_record);
             }
+            // Announced after the snapshot: anything the caller launches from
+            // here on is reported as a new process.
+            on_record(&Record::Ready);
             loop {
                 if cancel.load(Ordering::SeqCst) {
                     break StopReason::Cancelled;
