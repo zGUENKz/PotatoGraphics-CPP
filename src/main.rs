@@ -90,7 +90,7 @@ mod nvapi {
             let module = LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
             if module.is_null() {
                 return Err(format!(
-                    "Could not load NVIDIA NVAPI from System32 at {} (Win32 error {}).                      The safe System32-only DLL loading policy is enforced; no fallback search was attempted.",
+                    "Could not load NVIDIA NVAPI from System32 at {} (Win32 error {}). Safe loading is enforced; no fallback search was attempted.",
                     dll_path.display(),
                     GetLastError()
                 ));
@@ -583,7 +583,13 @@ fn main() -> std::process::ExitCode {
             };
             match value {
                 Some(value) if confirm("Apply VALORANT NVIDIA preset? A safety backup will be created first.") => {
-                    cli_result(nvapi::apply_preset(value).map(|_| ()))
+                    match nvapi::apply_preset(value) {
+                        Ok(path) => {
+                            println!("Preset applied. Safety backup: {}", path.display());
+                            cli_result(Ok(()))
+                        }
+                        Err(error) => cli_result(Err(error)),
+                    }
                 }
                 Some(_) => {
                     println!("Cancelled; no changes made.");
