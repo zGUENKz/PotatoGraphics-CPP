@@ -1,6 +1,6 @@
 # Potato Graphics
 
-**v0.6.7 — Idempotent NVIDIA DRS preset application.**
+**v0.6.8 — Minimal DX LOD-only NVIDIA DRS preset application.**
 
 Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-party Rust crates are required to run the release executable.
 
@@ -10,9 +10,9 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 - Inspect the VALORANT application profile without changing it.
 - Export and restore NVIDIA driver profile backups.
 - Apply VALORANT Low / Medium / High LOD presets through NVIDIA DRS.
-- Set Antialiasing - Transparency Supersampling to `0x08` (Replay Mode All) and Driver Controlled LOD Bias to `0x00`.
+- Presets change only `Texture Filtering - LOD Bias (DX)`; Antialiasing - Transparency Supersampling and Driver Controlled LOD Bias are left untouched.
 - Automatically export and verify a non-empty timestamped full DRS backup before applying a preset.
-- Verify all three requested DRS values again in a **new DRS session** after saving, rather than relying only on same-session readback.
+- Verify the requested DX LOD value again in a **new DRS session** after saving, rather than relying only on same-session readback.
 - Launch the official Riot Client and wait for `VALORANT-Win64-Shipping.exe` to appear for three consecutive checks before Potato Graphics exits.
 - Keep Potato Graphics open and show a timeout error if the game process does not appear within 10 minutes.
 - Block DRS preset application and backup restoration while Riot Client helper processes or VALORANT are running.
@@ -56,7 +56,7 @@ Restore first creates and verifies a timestamped safety backup before importing 
 
 ## VALORANT profile selection
 
-Potato Graphics asks NVAPI DRS which profile owns `VALORANT-Win64-Shipping.exe`. It treats only the documented `NVAPI_EXECUTABLE_NOT_FOUND` result as an absent application; ambiguous executable matches and other NVAPI errors stop the operation without writing settings. When DRS resolves the executable to the Global profile, Potato Graphics identifies Global by comparing its profile handle with `NvAPI_DRS_GetBaseProfile`, moves the exact application record to the dedicated `Valorant` profile, and verifies the resulting owner and all three settings in a fresh DRS session. Existing named VALORANT profiles are edited in place.
+Potato Graphics asks NVAPI DRS which profile owns `VALORANT-Win64-Shipping.exe`. It treats only the documented `NVAPI_EXECUTABLE_NOT_FOUND` result as an absent application; ambiguous executable matches and other NVAPI errors stop the operation without writing settings. When DRS resolves the executable to the Global profile, Potato Graphics identifies Global by comparing its profile handle with `NvAPI_DRS_GetBaseProfile`, moves the exact application record to the dedicated `Valorant` profile, and verifies the resulting owner and requested DX LOD setting in a fresh DRS session. Existing named VALORANT profiles are edited in place.
 
 The current lookup uses the executable name used by the HiddenDisplay reference. NVIDIA recommends a fully qualified executable path where available; if the driver reports an ambiguous match, Potato Graphics fails closed rather than guessing which profile to modify.
 
@@ -66,13 +66,13 @@ Before applying a preset, Potato Graphics reads each target setting from the sel
 
 ## DRS persistence verification
 
-After writing the VALORANT profile, Potato Graphics closes the write session and opens a fresh DRS session. It reloads the driver settings and checks these raw DWORD values:
+After writing the VALORANT profile, Potato Graphics closes the write session and opens a fresh DRS session. It reloads the driver settings and checks the single value owned by the preset:
 
 | Setting | ID | Expected value |
 |---|---:|---:|
-| Antialiasing - Transparency Supersampling (Replay Mode All) | `0x10D48A85` | `0x08` |
-| Driver Controlled LOD Bias | `0x00638E8F` | `0x00` |
-| Texture Filtering - LOD Bias | `0x00738E8F` | Selected preset |
+| Texture Filtering - LOD Bias (DX) | `0x00738E8F` | Selected preset |
+
+The preset deliberately does not write AA Transparency Supersampling or Driver Controlled LOD Bias. This reduces unrelated profile mutations; it does not guarantee that NVIDIA or VALORANT will stop reporting a driver configuration change when the DX LOD value itself is saved.
 
 This verifies that the values survived a fresh DRS session reload. It cannot guarantee that a future driver update, NVIDIA App action, profile import, or other external change will never overwrite them. Use the read-only Inspect option after a driver update or Windows restart to check the current stored values. DRS readback also does not prove that VALORANT uses those values in-game; driver behavior and available settings can vary by NVIDIA driver version.
 
