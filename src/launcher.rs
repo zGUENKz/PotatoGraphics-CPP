@@ -1,4 +1,9 @@
-use std::{env, path::PathBuf, process::Command};
+use std::{env, path::PathBuf, process::Command, thread, time::{Duration, Instant}};
+
+const GAME_PROCESS: &str = "VALORANT-Win64-Shipping.exe";
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(600);
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const REQUIRED_STABLE_CHECKS: u8 = 3;
 
 fn riot_client_path() -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
@@ -20,15 +25,22 @@ fn riot_client_path() -> Result<PathBuf, String> {
 fn process_is_running(image_name: &str) -> Result<bool, String> {
     let filter = format!("IMAGENAME eq {image_name}");
     let output = Command::new("tasklist")
-        // The default table view cuts image names at 25 characters; CSV keeps them whole.
         .args(["/FI", filter.as_str(), "/FO", "CSV", "/NH"])
         .output()
         .map_err(|e| format!("Could not query Windows process list: {e}"))?;
     if !output.status.success() {
         return Err(format!("tasklist returned exit status {}.", output.status));
     }
-    let listing = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
-    Ok(listing.contains(&image_name.to_ascii_lowercase()))
+
+    // Parse the first CSV field instead of searching the entire output, avoiding
+    // accidental matches in command output or other columns.
+    let listing = String::from_utf8_lossy(&output.stdout);
+    let expected = image_name.trim_matches('"');
+    Ok(listing.lines().any(|line| {
+        line.split(',').next()
+            .map(|field| field.trim().trim_matches('"').eq_ignore_ascii_case(expected))
+            .unwrap_or(false)
+    }))
 }
 
 /// Processes that indicate Riot Client or VALORANT is still open.
@@ -41,7 +53,7 @@ pub fn active_blocking_processes() -> Result<Vec<&'static str>, String> {
         "RiotClientUxRender.exe",
         "RiotClientCrashHandler.exe",
         "VALORANT.exe",
-        "VALORANT-Win64-Shipping.exe",
+        GAME_PROCESS,
     ];
 
     let mut active = Vec::new();
@@ -54,18 +66,13 @@ pub fn active_blocking_processes() -> Result<Vec<&'static str>, String> {
 }
 
 pub fn game_is_running() -> Result<bool, String> {
-    Ok(
-        process_is_running("VALORANT.exe")?
-            || process_is_running("VALORANT-Win64-Shipping.exe")?
-    )
+    process_is_running(GAME_PROCESS)
 }
 
-pub fn riot_client_or_game_is_running() -> Result<bool, String> {
-    Ok(!active_blocking_processes()?.is_empty())
-}
-
+/// Start Riot Client normally, then wait for the real VALORANT game process.
+/// Potato exits only after the game process is observed consistently.
 #[cfg(windows)]
-pub fn launch_client_and_exit() -> Result<(), String> {
+pub fn launch_client_and_wait_for_game() -> Result<(), String> {
     let active = active_blocking_processes()?;
     if !active.is_empty() {
         return Err(format!(
@@ -73,6 +80,7 @@ pub fn launch_client_and_exit() -> Result<(), String> {
             active.join(", ")
         ));
     }
+
     let client = riot_client_path()?;
     println!("Riot Client: {}", client.display());
     println!("Starting the official Riot Client...");
@@ -80,12 +88,33 @@ pub fn launch_client_and_exit() -> Result<(), String> {
         .args(["--launch-product=valorant", "--launch-patchline=live"])
         .spawn()
         .map_err(|e| format!("Could not start Riot Client: {e}"))?;
-    println!("Riot Client launch request sent successfully.");
-    println!("Potato Graphics will now exit. Sign in and press Play in the official Riot Client.");
-    Ok(())
+
+    println!("Riot Client started. Sign in and press Play in the official client.");
+    println!("Waiting up to 10 minutes for {GAME_PROCESS}...");
+    let started = Instant::now();
+    let mut stable_checks = 0u8;
+
+    while started.elapsed() < LAUNCH_TIMEOUT {
+        if process_is_running(GAME_PROCESS)? {
+            stable_checks = stable_checks.saturating_add(1);
+            if stable_checks >= REQUIRED_STABLE_CHECKS {
+                println!("Detected {GAME_PROCESS} for {REQUIRED_STABLE_CHECKS} consecutive checks.");
+                println!("VALORANT launch confirmed. Potato Graphics can now exit.");
+                return Ok(());
+            }
+        } else {
+            stable_checks = 0;
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+
+    Err(format!(
+        "Timed out after {} seconds waiting for {GAME_PROCESS}. Riot Client was left running; Potato Graphics will stay open. Check the Riot Client and press Play, then try again.",
+        LAUNCH_TIMEOUT.as_secs()
+    ))
 }
 
 #[cfg(not(windows))]
-pub fn launch_client_and_exit() -> Result<(), String> {
+pub fn launch_client_and_wait_for_game() -> Result<(), String> {
     Err("The Riot Client launcher is supported only on Windows.".into())
 }

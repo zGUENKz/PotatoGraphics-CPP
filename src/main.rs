@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 mod launcher;
 
-const VERSION: &str = "0.6.1";
+const VERSION: &str = "0.6.2";
 
 #[cfg(windows)]
 mod nvapi {
@@ -213,27 +213,42 @@ mod nvapi {
                 }
                 let status=(self.save)(session);
                 if status!=0 { return Err(format!("DRS_SaveSettings failed: {status}. Safety backup: {}",backup.display())); }
+                Ok(())
+            })?;
+
+            // Start a completely new DRS session. DRS_LoadSettings must reload the
+            // saved profile from the driver database; this is stronger than reading
+            // values back from the same in-memory session that performed the writes.
+            self.with_session(|session| unsafe {
+                let app_name=wide_array("VALORANT-Win64-Shipping.exe");
+                let mut profile:Handle=ptr::null_mut();
+                let mut app:DrsApplication=std::mem::zeroed();
+                app.version=(std::mem::size_of::<DrsApplication>() as u32)|(4<<16);
+                let found=(self.find_application)(session,app_name.as_ptr(),&mut profile,&mut app);
+                if found!=0 {
+                    return Err(format!("Persistence verification failed: VALORANT application profile lookup returned {found}. Safety backup: {}",backup.display()));
+                }
 
                 let labels=[
                     (0x10D48A85u32,0x08u32,"Antialiasing - Transparency Supersampling"),
                     (0x00638E8Fu32,0u32,"Driver Controlled LOD Bias"),
                     (0x00738E8Fu32,lod_value,"Texture filtering - LOD Bias"),
                 ];
-                println!("\nNVIDIA DRS readback:");
+                println!("\\nNVIDIA DRS fresh-session persistence verification:");
                 for (id,expected,label) in labels {
                     let mut actual:DrsSetting=std::mem::zeroed();
                     actual.version=(std::mem::size_of::<DrsSetting>() as u32)|(1<<16);
                     let read_status=(self.get_setting)(session,profile,id,&mut actual);
                     if read_status!=0 {
-                        return Err(format!("DRS_GetSetting failed for 0x{id:08X}: {read_status}. Safety backup: {}",backup.display()));
+                        return Err(format!("DRS_GetSetting failed during fresh-session verification for 0x{id:08X}: {read_status}. Safety backup: {}",backup.display()));
                     }
                     let actual_value=std::ptr::addr_of!(actual.current).read_unaligned().dword;
                     println!("  {label} [0x{id:08X}]: 0x{actual_value:08X} (expected 0x{expected:08X})");
                     if actual_value!=expected {
-                        return Err(format!("Readback mismatch for 0x{id:08X}: got 0x{actual_value:08X}, expected 0x{expected:08X}. Safety backup: {}",backup.display()));
+                        return Err(format!("Fresh-session persistence mismatch for 0x{id:08X}: got 0x{actual_value:08X}, expected 0x{expected:08X}. Safety backup: {}",backup.display()));
                     }
                 }
-                println!("All three settings were read back and match the requested values.");
+                println!("All three settings survived a fresh DRS session reload.");
                 Ok(())
             })?;
             Ok(backup)
@@ -381,8 +396,8 @@ fn menu() {
         println!("[3] Restore NVIDIA driver profiles");
         println!("[4] VALORANT NVIDIA preset");
         println!("[5] Inspect VALORANT NVIDIA profile (read-only)");
-        println!("[6] Launch Riot Client (Potato exits after launch)");
-        println!("[7] Apply preset + launch Riot Client (auto-exit)");
+        println!("[6] Launch Riot Client (wait for VALORANT, then exit)");
+        println!("[7] Apply preset + wait for VALORANT (auto-exit)");
         println!("[8] About");
         println!("[0] Exit");
         print!("Select: ");
@@ -435,7 +450,7 @@ fn menu() {
             }
             "5" => { show_result(nvapi::inspect_valorant()); pause(); }
             "6" => {
-                match launcher::launch_client_and_exit() {
+                match launcher::launch_client_and_wait_for_game() {
                     Ok(()) => { println!("Potato Graphics is closing."); return; }
                     Err(e) => { println!("ERROR: {e}"); pause(); }
                 }
@@ -456,7 +471,7 @@ fn menu() {
                     match nvapi::apply_preset(value) {
                         Ok(path) => {
                             println!("Preset applied. Safety backup: {}", path.display());
-                            match launcher::launch_client_and_exit() {
+                            match launcher::launch_client_and_wait_for_game() {
                                 Ok(()) => { println!("Potato Graphics is closing."); return; }
                                 Err(e) => println!("ERROR: {e}"),
                             }
@@ -485,7 +500,7 @@ fn main() {
         Some("version" | "--version") => println!("{VERSION}"),
         Some("status") => show_result(nvapi::status()),
         Some("inspect") => show_result(nvapi::inspect_valorant()),
-        Some("launch") => show_result(launcher::launch_client_and_exit()),
+        Some("launch") => show_result(launcher::launch_client_and_wait_for_game()),
         Some("backup") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
             show_result(nvapi::backup(&path));
