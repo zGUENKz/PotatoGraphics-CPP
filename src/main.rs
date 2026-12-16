@@ -100,6 +100,12 @@ mod nvapi {
         out
     }
 
+    unsafe fn decode_wide_field(field: *const [u16; 2048]) -> String {
+        let raw = field.read_unaligned();
+        let length = raw.iter().position(|value| *value == 0).unwrap_or(raw.len());
+        String::from_utf16_lossy(&raw[..length])
+    }
+
     struct Api {
         module: Handle,
         unload: Unload,
@@ -416,13 +422,32 @@ mod nvapi {
                 profile_info.version = (std::mem::size_of::<DrsProfile>() as u32) | (1 << 16);
                 let profile_status = (self.get_profile_info)(session, profile, &mut profile_info);
                 if profile_status == 0 {
-                    let raw_name = std::ptr::addr_of!(profile_info.name).read_unaligned();
-                    let name_len = raw_name.iter().position(|c| *c == 0).unwrap_or(raw_name.len());
-                    println!("Owning NVIDIA profile: {}", String::from_utf16_lossy(&raw_name[..name_len]));
+                    let profile_name = decode_wide_field(std::ptr::addr_of!(profile_info.name));
+                    println!("Owning NVIDIA profile: {profile_name}");
                 } else {
                     println!("Owning NVIDIA profile: unavailable (NVAPI status {profile_status})");
                 }
-                println!("Executable: VALORANT-Win64-Shipping.exe");
+
+                let mut global_profile: Handle = ptr::null_mut();
+                let global_status = (self.get_base_profile)(session, &mut global_profile);
+                if global_status == 0 {
+                    if profile == global_profile {
+                        println!("Profile resolution: GLOBAL DRIVER PROFILE");
+                        println!("WARNING: VALORANT currently resolves to Global, not a dedicated game profile.");
+                    } else {
+                        println!("Profile resolution: application-specific profile");
+                    }
+                } else {
+                    println!("Profile resolution: could not compare with Global (NVAPI status {global_status})");
+                }
+
+                println!("Executable: {}", decode_wide_field(std::ptr::addr_of!(app.app_name)));
+                println!("Application record:");
+                println!("  Friendly name: {}", decode_wide_field(std::ptr::addr_of!(app.friendly_name)));
+                println!("  Launcher: {}", decode_wide_field(std::ptr::addr_of!(app.launcher)));
+                println!("  File in folder: {}", decode_wide_field(std::ptr::addr_of!(app.file_in_folder)));
+                println!("  Flags: 0x{:08X}", std::ptr::addr_of!(app.flags).read_unaligned());
+                println!("  Command line: {}", decode_wide_field(std::ptr::addr_of!(app.command_line)));
                 println!("\nCurrent NVIDIA DRS values (raw DWORD):");
                 let settings = [
                     (0x10D48A85u32, "Antialiasing - Transparency Supersampling Replay Mode"),
