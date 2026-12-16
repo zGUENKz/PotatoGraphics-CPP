@@ -34,6 +34,7 @@ mod nvapi {
     type GetProfileInfo = unsafe extern "system" fn(Handle, Handle, *mut DrsProfile) -> i32;
     type CreateApplication = unsafe extern "system" fn(Handle, Handle, *const DrsApplication) -> i32;
     type FindApplication = unsafe extern "system" fn(Handle, *const u16, *mut Handle, *mut DrsApplication) -> i32;
+    type DeleteApplicationEx = unsafe extern "system" fn(Handle, Handle, *const DrsApplication) -> i32;
     type SetSetting = unsafe extern "system" fn(Handle, Handle, *const DrsSetting) -> i32;
     type GetSetting = unsafe extern "system" fn(Handle, Handle, u32, *mut DrsSetting) -> i32;
 
@@ -75,6 +76,7 @@ mod nvapi {
         get_profile_info: GetProfileInfo,
         create_application: CreateApplication,
         find_application: FindApplication,
+        delete_application_ex: DeleteApplicationEx,
         set_setting: SetSetting,
         get_setting: GetSetting,
     }
@@ -117,6 +119,7 @@ mod nvapi {
                     get_profile_info: get(query, 0x61cd6fd6, "DRS_GetProfileInfo")?,
                     create_application: get(query, 0x4347a9de, "DRS_CreateApplication")?,
                     find_application: get(query, 0xeee566b2, "DRS_FindApplicationByName")?,
+                    delete_application_ex: get(query, 0xc5ea85a1, "DRS_DeleteApplicationEx")?,
                     set_setting: get(query, 0x577dd202, "DRS_SetSetting")?,
                     get_setting: get(query, 0x73bf8338, "DRS_GetSetting")?,
                 };
@@ -185,6 +188,7 @@ mod nvapi {
                 let mut app:DrsApplication=std::mem::zeroed();
                 app.version=(std::mem::size_of::<DrsApplication>() as u32)|(4<<16);
                 let found=(self.find_application)(session,app_name.as_ptr(),&mut profile,&mut app);
+                let original_profile = profile;
 
                 // Match HiddenDisplay's -applyExe behavior: keep an existing named
                 // application profile, but never write VALORANT settings into Global.
@@ -220,6 +224,15 @@ mod nvapi {
                     new_app.friendly_name=wide_array("VALORANT");
                     let status=(self.create_application)(session,profile,&new_app);
                     if status!=0 { return Err(format!("DRS_CreateApplication in Valorant profile failed: {status}. Safety backup: {}",backup.display())); }
+                    if found == 0 {
+                        // The executable was previously attached to Global. Move the exact
+                        // application record returned by DRS_FindApplicationByName so the
+                        // dedicated profile becomes its sole explicit owner.
+                        let delete_status=(self.delete_application_ex)(session,original_profile,&app);
+                        if delete_status!=0 {
+                            return Err(format!("DRS_DeleteApplicationEx could not remove VALORANT from its previous profile ({delete_status}). The write session was not saved; safety backup: {}",backup.display()));
+                        }
+                    }
                     target_profile_name="Valorant".to_string();
                     println!("Created/selected dedicated Valorant profile for the executable.");
                 } else {
