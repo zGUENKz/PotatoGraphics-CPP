@@ -328,11 +328,14 @@ mod nvapi {
                     target_profile_name=String::from_utf16_lossy(&raw_name[..name_len]);
                 }
 
+                // Keep the preset narrowly scoped to the DX texture LOD value.
+                // AA transparency supersampling and Driver Controlled LOD Bias are
+                // deliberately left untouched; they are not required to select an LOD preset.
                 let settings=[
-                    (0x10D48A85u32,0x08u32,"Antialiasing - Transparency Supersampling"),
-                    (0x00638E8Fu32,0u32,"Driver Controlled LOD Bias"),
-                    (0x00738E8Fu32,lod_value,"Texture filtering - LOD Bias"),
+                    (0x00738E8Fu32,lod_value,"Texture filtering - LOD Bias (DX)"),
                 ];
+                println!("Preset scope: changing only Texture Filtering - LOD Bias (DX).");
+                println!("AA Transparency Supersampling and Driver Controlled LOD Bias are left unchanged.");
                 let mut settings_changed = profile_structure_changed;
                 for (id,value,label) in settings {
                     let mut current:DrsSetting=std::mem::zeroed();
@@ -408,9 +411,7 @@ mod nvapi {
                 }
 
                 let labels=[
-                    (0x10D48A85u32,0x08u32,"Antialiasing - Transparency Supersampling"),
-                    (0x00638E8Fu32,0u32,"Driver Controlled LOD Bias"),
-                    (0x00738E8Fu32,lod_value,"Texture filtering - LOD Bias"),
+                    (0x00738E8Fu32,lod_value,"Texture filtering - LOD Bias (DX)"),
                 ];
                 println!("\nNVIDIA DRS fresh-session persistence verification:");
                 for (id,expected,label) in labels {
@@ -426,7 +427,7 @@ mod nvapi {
                         return Err(format!("Fresh-session persistence mismatch for 0x{id:08X}: got 0x{actual_value:08X}, expected 0x{expected:08X}. Safety backup: {}",backup.display()));
                     }
                 }
-                println!("All three settings survived a fresh DRS session reload.");
+                println!("The requested DX texture LOD setting survived a fresh DRS session reload.");
                 Ok(())
             })?;
             Ok(backup)
