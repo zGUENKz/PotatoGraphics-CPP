@@ -71,3 +71,18 @@ owner's risk.
 Run `potato-graphics.exe diagnose <label>` with these labels, restarting between scenarios:
 `clean`, `after-apply`, `game-running`, `after-hiddendisplay`. Compare with `fc` or any diff tool.
 Reports contain profile names and local paths; review before sharing.
+
+## First hardware observation (owner's PC, 2026-12-17, driver 566.36)
+
+Two `diagnose` reports from v0.6.8. VALORANT had a single owning profile (`Valorant`) both times.
+
+| | 04:20:04, game closed | 04:24:00, game running |
+|---|---|---|
+| AA Transparency SS | `0x08` | `0x00` |
+| Driver Controlled LOD Bias | `0x00`, set in profile | `0x00`, inherited from Global |
+| LOD Bias | `0x10` | `0x00` |
+| Last DRS database write | 02:53:43 | 04:21:36 |
+
+The preset was removed between the two reports and the database was rewritten. This supports hypothesis F and
+argues against D and E. It does **not** show which process wrote, whether the warning appeared, or whether
+a manual restore happened in between. One observation only.
