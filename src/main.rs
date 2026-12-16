@@ -423,19 +423,33 @@ mod nvapi {
     pub fn apply_preset(_:u32) -> Result<PathBuf,String> { status()?; unreachable!() }
 }
 
-/// Launch VALORANT normally, then take a delayed read-only DRS snapshot.
-/// The delay mirrors the observed ~25-second interval between process launch
-/// and HiddenDisplay's Direct3D-device log; it does not claim to detect that device.
+/// Launch VALORANT normally and take read-only DRS snapshots at the same
+/// approximate milestones shown in the user's HiddenDisplay runtime log.
+/// These are elapsed-time checkpoints, NOT Direct3D device detection.
 fn launch_and_audit_after_start() -> Result<(), String> {
     launcher::launch_client_and_wait_for_game()?;
-    const AUDIT_DELAY: std::time::Duration = std::time::Duration::from_secs(25);
-    println!("\nVALORANT process detected. Waiting 25 seconds before read-only NVIDIA DRS audit...");
-    std::thread::sleep(AUDIT_DELAY);
-    if !launcher::game_is_running()? {
-        return Err("VALORANT exited before the delayed DRS audit. No settings were changed.".into());
+    let checkpoints = [
+        (0u64, "immediately after process detection"),
+        (20, "20 seconds after process detection"),
+        (25, "25 seconds after process detection"),
+        (30, "30 seconds after process detection"),
+    ];
+    let mut elapsed = 0u64;
+    for (target, label) in checkpoints {
+        if target > elapsed {
+            std::thread::sleep(std::time::Duration::from_secs(target - elapsed));
+            elapsed = target;
+        }
+        if !launcher::game_is_running()? {
+            return Err(format!(
+                "VALORANT exited before the {label} DRS snapshot. No settings were changed."
+            ));
+        }
+        println!("\\n=== NVIDIA DRS SNAPSHOT: {label} (READ-ONLY) ===");
+        nvapi::inspect_valorant()?;
     }
-    println!("\n=== POST-LAUNCH NVIDIA DRS SNAPSHOT (READ-ONLY) ===");
-    nvapi::inspect_valorant()
+    println!("\\nAll post-launch DRS snapshots completed. No NVIDIA settings were changed.");
+    Ok(())
 }
 
 fn default_backup() -> PathBuf {
