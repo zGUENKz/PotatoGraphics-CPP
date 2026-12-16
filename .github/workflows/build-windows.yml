@@ -2,7 +2,7 @@ name: Build and Release Windows x64
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'fix/**']
     paths:
       - 'src/**'
       - 'Cargo.toml'
@@ -45,6 +45,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Publish executable to GitHub Releases
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
