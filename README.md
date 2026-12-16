@@ -1,6 +1,6 @@
 # Potato Graphics
 
-**v0.6.4 — Persistent diagnostic logs for NVIDIA DRS and auto-exit workflows.**
+**v0.6.7 — Idempotent NVIDIA DRS preset application.**
 
 Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-party Rust crates are required to run the release executable.
 
@@ -59,6 +59,10 @@ Restore first creates and verifies a timestamped safety backup before importing 
 Potato Graphics asks NVAPI DRS which profile owns `VALORANT-Win64-Shipping.exe`. It treats only the documented `NVAPI_EXECUTABLE_NOT_FOUND` result as an absent application; ambiguous executable matches and other NVAPI errors stop the operation without writing settings. When DRS resolves the executable to the Global profile, Potato Graphics identifies Global by comparing its profile handle with `NvAPI_DRS_GetBaseProfile`, moves the exact application record to the dedicated `Valorant` profile, and verifies the resulting owner and all three settings in a fresh DRS session. Existing named VALORANT profiles are edited in place.
 
 The current lookup uses the executable name used by the HiddenDisplay reference. NVIDIA recommends a fully qualified executable path where available; if the driver reports an ambiguous match, Potato Graphics fails closed rather than guessing which profile to modify.
+
+## Avoiding redundant profile writes
+
+Before applying a preset, Potato Graphics reads each target setting from the selected DRS profile. If all requested values already match, it skips `DRS_SetSetting` and `DRS_SaveSettings` entirely (while still performing the fresh-session verification). This avoids needlessly marking the driver profile as changed on repeated runs. If any value or the application-profile ownership must change, the required DRS changes are saved normally.
 
 ## DRS persistence verification
 
