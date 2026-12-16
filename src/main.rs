@@ -18,7 +18,7 @@ macro_rules! eprintln {
 mod launcher;
 mod win_paths;
 
-const VERSION: &str = "0.6.4";
+const VERSION: &str = "0.6.5";
 
 const NVAPI_EXECUTABLE_NOT_FOUND: i32 = -166;
 const NVAPI_PROFILE_NOT_FOUND: i32 = -163;

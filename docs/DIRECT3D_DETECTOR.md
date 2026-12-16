@@ -80,9 +80,11 @@ normally or showed a Vanguard message.
 6. Ctrl+C and closing the window: `logman query -ets` should not list
    `PotatoGraphicsDetector` afterwards.
 
-## Integration
+## Integration (v0.6.5)
 
-`main.rs` and `launcher.rs` are unchanged. The library target is `potato_graphics`.
+`launcher.rs` starts this read-only ETW consumer before launching Riot Client. It waits for the target process and then prefers a DXGI swap-chain event correlated to VALORANT. If ETW cannot start (for example, permissions/provider availability) or no swap-chain event is observed within 30 seconds, it falls back to the existing stable process check. The fallback is explicitly logged and does not claim Direct3D initialization. The monitor is cancelled and joined before Potato Graphics exits or returns an error. No NVIDIA DLL access, ACL, file, or Vanguard state is changed.
+
+The library target is `potato_graphics`.
 
 ```rust
 use potato_graphics::detector::{self, DetectorConfig, Record};
@@ -120,9 +122,7 @@ match worker.join() {
 // Then run the read-only audit (nvapi::inspect_valorant). Write nothing.
 ```
 
-The launcher returns a few seconds after the process appears. With the code
-above, Potato Graphics stays open until the game exits or the timeout passes. To
-close earlier, set `cancel` from the callback on the record you want to wait for.
+The standalone detector example below runs until the game exits or the timeout passes. The integrated v0.6.5 launcher instead stops the ETW session as soon as it observes a correlated DXGI swap-chain event, with a 30-second observation window and a process-only fallback.
 
 Do not treat the first `D3d11DeviceCreated` as "the game is ready": the first two
 devices in the VALORANT run were destroyed at once. The DXGI swap-chain record is
