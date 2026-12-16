@@ -32,6 +32,7 @@ mod nvapi {
     type CreateProfile = unsafe extern "system" fn(Handle, *const DrsProfile, *mut Handle) -> i32;
     type FindProfile = unsafe extern "system" fn(Handle, *const u16, *mut Handle) -> i32;
     type GetProfileInfo = unsafe extern "system" fn(Handle, Handle, *mut DrsProfile) -> i32;
+    type GetBaseProfile = unsafe extern "system" fn(Handle, *mut Handle) -> i32;
     type CreateApplication = unsafe extern "system" fn(Handle, Handle, *const DrsApplication) -> i32;
     type FindApplication = unsafe extern "system" fn(Handle, *const u16, *mut Handle, *mut DrsApplication) -> i32;
     type DeleteApplicationEx = unsafe extern "system" fn(Handle, Handle, *const DrsApplication) -> i32;
@@ -74,6 +75,7 @@ mod nvapi {
         create_profile: CreateProfile,
         find_profile: FindProfile,
         get_profile_info: GetProfileInfo,
+        get_base_profile: GetBaseProfile,
         create_application: CreateApplication,
         find_application: FindApplication,
         delete_application_ex: DeleteApplicationEx,
@@ -117,6 +119,7 @@ mod nvapi {
                     create_profile: get(query, 0xcc176068, "DRS_CreateProfile")?,
                     find_profile: get(query, 0x7e4a9a0b, "DRS_FindProfileByName")?,
                     get_profile_info: get(query, 0x61cd6fd6, "DRS_GetProfileInfo")?,
+                    get_base_profile: get(query, 0xda8466a0, "DRS_GetBaseProfile")?,
                     create_application: get(query, 0x4347a9de, "DRS_CreateApplication")?,
                     find_application: get(query, 0xeee566b2, "DRS_FindApplicationByName")?,
                     delete_application_ex: get(query, 0xc5ea85a1, "DRS_DeleteApplicationEx")?,
@@ -183,20 +186,34 @@ mod nvapi {
                 let backup_status=(self.save_file)(session,backup_wide.as_ptr());
                 if backup_status!=0 { return Err(format!("Automatic safety backup failed: {backup_status}. No settings were changed.")); }
 
+                const NVAPI_EXECUTABLE_NOT_FOUND: i32 = -166;
+                const NVAPI_PROFILE_NOT_FOUND: i32 = -163;
                 let app_name=wide_array("VALORANT-Win64-Shipping.exe");
                 let mut profile:Handle=ptr::null_mut();
                 let mut app:DrsApplication=std::mem::zeroed();
                 app.version=(std::mem::size_of::<DrsApplication>() as u32)|(4<<16);
                 let found=(self.find_application)(session,app_name.as_ptr(),&mut profile,&mut app);
-                let original_profile = profile;
+                let original_profile=profile;
 
-                // Match HiddenDisplay's -applyExe behavior: keep an existing named
-                // application profile, but never write VALORANT settings into Global.
-                let mut use_fallback_profile = found != 0;
+                // Only the documented "executable not found" status permits fallback
+                // profile creation. Ambiguous names and all other NVAPI errors fail closed.
+                if found != 0 && found != NVAPI_EXECUTABLE_NOT_FOUND {
+                    return Err(format!(
+                        "DRS_FindApplicationByName failed for VALORANT (NVAPI {found}). No profile was modified. If the executable name is ambiguous, resolve its full path before retrying."
+                    ));
+                }
+
+                let mut use_fallback_profile = found == NVAPI_EXECUTABLE_NOT_FOUND;
                 if found == 0 {
+                    let mut global_profile:Handle=ptr::null_mut();
+                    let global_status=(self.get_base_profile)(session,&mut global_profile);
+                    if global_status!=0 {
+                        return Err(format!("DRS_GetBaseProfile failed: {global_status}. Safety backup: {}",backup.display()));
+                    }
+                    use_fallback_profile = original_profile == global_profile;
                     let mut info:DrsProfile=std::mem::zeroed();
                     info.version=(std::mem::size_of::<DrsProfile>() as u32)|(1<<16);
-                    let info_status=(self.get_profile_info)(session,profile,&mut info);
+                    let info_status=(self.get_profile_info)(session,original_profile,&mut info);
                     if info_status!=0 {
                         return Err(format!("DRS_GetProfileInfo failed for VALORANT's current profile: {info_status}. Safety backup: {}",backup.display()));
                     }
@@ -204,35 +221,38 @@ mod nvapi {
                     let name_len=raw_name.iter().position(|c|*c==0).unwrap_or(raw_name.len());
                     let current_profile_name=String::from_utf16_lossy(&raw_name[..name_len]);
                     println!("VALORANT executable currently belongs to NVIDIA profile: {current_profile_name}");
-                    use_fallback_profile=current_profile_name.eq_ignore_ascii_case("_GLOBAL_DRIVER_PROFILE");
                 }
 
                 if use_fallback_profile {
                     let fallback_name=wide_array("Valorant");
                     let profile_status=(self.find_profile)(session,fallback_name.as_ptr(),&mut profile);
-                    if profile_status!=0 {
+                    if profile_status==NVAPI_PROFILE_NOT_FOUND {
                         let mut new_profile:DrsProfile=std::mem::zeroed();
                         new_profile.version=(std::mem::size_of::<DrsProfile>() as u32)|(1<<16);
                         new_profile.name=fallback_name;
                         new_profile.gpu_support=1;
                         let status=(self.create_profile)(session,&new_profile,&mut profile);
                         if status!=0 { return Err(format!("DRS_CreateProfile(Valorant) failed: {status}. Safety backup: {}",backup.display())); }
+                    } else if profile_status!=0 {
+                        return Err(format!("DRS_FindProfileByName(Valorant) failed: {profile_status}. Safety backup: {}",backup.display()));
                     }
+
+                    // Move the exact application record out of Global before adding it
+                    // to the dedicated profile. Creating it first can fail because DRS
+                    // does not allow one executable to be owned by two profiles.
+                    if found == 0 {
+                        let delete_status=(self.delete_application_ex)(session,original_profile,&app);
+                        if delete_status!=0 {
+                            return Err(format!("DRS_DeleteApplicationEx could not remove VALORANT from Global ({delete_status}). The write session was not saved; safety backup: {}",backup.display()));
+                        }
+                    }
+
                     let mut new_app:DrsApplication=std::mem::zeroed();
                     new_app.version=(std::mem::size_of::<DrsApplication>() as u32)|(4<<16);
                     new_app.app_name=app_name;
                     new_app.friendly_name=wide_array("VALORANT");
                     let status=(self.create_application)(session,profile,&new_app);
                     if status!=0 { return Err(format!("DRS_CreateApplication in Valorant profile failed: {status}. Safety backup: {}",backup.display())); }
-                    if found == 0 {
-                        // The executable was previously attached to Global. Move the exact
-                        // application record returned by DRS_FindApplicationByName so the
-                        // dedicated profile becomes its sole explicit owner.
-                        let delete_status=(self.delete_application_ex)(session,original_profile,&app);
-                        if delete_status!=0 {
-                            return Err(format!("DRS_DeleteApplicationEx could not remove VALORANT from its previous profile ({delete_status}). The write session was not saved; safety backup: {}",backup.display()));
-                        }
-                    }
                     target_profile_name="Valorant".to_string();
                     println!("Created/selected dedicated Valorant profile for the executable.");
                 } else {
@@ -283,8 +303,13 @@ mod nvapi {
                 let name_len=raw_name.iter().position(|c|*c==0).unwrap_or(raw_name.len());
                 let verified_profile_name=String::from_utf16_lossy(&raw_name[..name_len]);
                 println!("Verified VALORANT executable profile after fresh DRS reload: {verified_profile_name}");
-                if verified_profile_name.eq_ignore_ascii_case("_GLOBAL_DRIVER_PROFILE") {
-                    return Err(format!("Profile verification failed: VALORANT still resolves to _GLOBAL_DRIVER_PROFILE; refusing to report success. Safety backup: {}",backup.display()));
+                let mut global_profile:Handle=ptr::null_mut();
+                let global_status=(self.get_base_profile)(session,&mut global_profile);
+                if global_status!=0 {
+                    return Err(format!("DRS_GetBaseProfile failed during persistence verification: {global_status}. Safety backup: {}",backup.display()));
+                }
+                if profile == global_profile {
+                    return Err(format!("Profile verification failed: VALORANT still resolves to the Global profile; refusing to report success. Safety backup: {}",backup.display()));
                 }
                 if !verified_profile_name.eq_ignore_ascii_case(&target_profile_name) {
                     return Err(format!("Profile verification mismatch: settings were written to '{target_profile_name}' but executable resolves to '{verified_profile_name}'. Safety backup: {}",backup.display()));
@@ -322,11 +347,14 @@ mod nvapi {
                 let mut app: DrsApplication = std::mem::zeroed();
                 app.version = (std::mem::size_of::<DrsApplication>() as u32) | (4 << 16);
                 let found = (self.find_application)(session, app_name.as_ptr(), &mut profile, &mut app);
-                if found != 0 {
-                    println!("VALORANT application profile: NOT FOUND OR LOOKUP FAILED (NVAPI {found})");
-                    println!("VALORANT-Win64-Shipping.exe could not be located in the loaded DRS database.");
+                if found == -166 {
+                    println!("VALORANT application profile: NOT FOUND (NVAPI_EXECUTABLE_NOT_FOUND)");
+                    println!("VALORANT-Win64-Shipping.exe is not registered in the loaded DRS database.");
                     println!("This inspection is read-only; no profile or setting was created.");
                     return Ok(());
+                }
+                if found != 0 {
+                    return Err(format!("DRS_FindApplicationByName failed during read-only inspection (NVAPI {found}). No settings were changed."));
                 }
 
                 println!("VALORANT application profile: FOUND");
@@ -436,35 +464,6 @@ mod nvapi {
     pub fn apply_preset(_:u32) -> Result<PathBuf,String> { status()?; unreachable!() }
 }
 
-/// Launch VALORANT normally and take read-only DRS snapshots at the same
-/// approximate milestones shown in the user's HiddenDisplay runtime log.
-/// These are elapsed-time checkpoints, NOT Direct3D device detection.
-fn launch_and_audit_after_start() -> Result<(), String> {
-    launcher::launch_client_and_wait_for_game()?;
-    let checkpoints = [
-        (0u64, "immediately after process detection"),
-        (20, "20 seconds after process detection"),
-        (25, "25 seconds after process detection"),
-        (30, "30 seconds after process detection"),
-    ];
-    let mut elapsed = 0u64;
-    for (target, label) in checkpoints {
-        if target > elapsed {
-            std::thread::sleep(std::time::Duration::from_secs(target - elapsed));
-            elapsed = target;
-        }
-        if !launcher::game_is_running()? {
-            return Err(format!(
-                "VALORANT exited before the {label} DRS snapshot. No settings were changed."
-            ));
-        }
-        println!("\n=== NVIDIA DRS SNAPSHOT: {label} (READ-ONLY) ===");
-        nvapi::inspect_valorant()?;
-    }
-    println!("\nAll post-launch DRS snapshots completed. No NVIDIA settings were changed.");
-    Ok(())
-}
-
 fn default_backup() -> PathBuf {
     let base = std::env::var_os("USERPROFILE").map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
@@ -499,7 +498,6 @@ fn menu() {
         println!("[6] Launch Riot Client (wait for VALORANT, then exit)");
         println!("[7] Apply preset + wait for VALORANT (auto-exit)");
         println!("[8] About");
-        println!("[9] Launch VALORANT + delayed DRS audit (read-only)");
         println!("[0] Exit");
         print!("Select: ");
         let _ = io::stdout().flush();
@@ -531,13 +529,12 @@ fn menu() {
                 println!("[1] Low       (LOD +1)");
                 println!("[2] Medium    (LOD +2)");
                 println!("[3] High      (LOD +3)");
-                println!("[4] ValoCraft (custom LOD value 0x36)");
                 print!("Choose preset: ");
                 let _ = io::stdout().flush();
                 let mut selected=String::new();
                 let _ = io::stdin().read_line(&mut selected);
                 let (label,value)=match selected.trim() {
-                    "1"=>("Low",0x08),"2"=>("Medium",0x10),"3"=>("High",0x18),"4"=>("ValoCraft",0x36),
+                    "1"=>("Low",0x08),"2"=>("Medium",0x10),"3"=>("High",0x18),
                     _=>{println!("Cancelled; no settings changed.");pause();continue;}
                 };
                 println!("Selected: {label}");
@@ -559,14 +556,14 @@ fn menu() {
             }
             "7" => {
                 println!("\nSelect NVIDIA preset before opening Riot Client");
-                println!("[1] Low  [2] Medium  [3] High  [4] ValoCraft");
+                println!("[1] Low  [2] Medium  [3] High");
                 print!("Choose preset: ");
                 let _ = io::stdout().flush();
                 let mut selected = String::new();
                 let _ = io::stdin().read_line(&mut selected);
                 let (label, value) = match selected.trim() {
                     "1" => ("Low", 0x08), "2" => ("Medium", 0x10),
-                    "3" => ("High", 0x18), "4" => ("ValoCraft", 0x36),
+                    "3" => ("High", 0x18),
                     _ => { println!("Cancelled; no settings changed."); pause(); continue; }
                 };
                 if confirm(&format!("Apply {label} preset, then launch Riot Client?")) {
@@ -581,13 +578,6 @@ fn menu() {
                         Err(e) => println!("ERROR: {e}"),
                     }
                 } else { println!("Cancelled; no changes made."); }
-                pause();
-            }
-            "9" => {
-                match launch_and_audit_after_start() {
-                    Ok(()) => println!("Post-launch DRS audit completed. Potato Graphics can now exit."),
-                    Err(e) => println!("AUDIT ERROR: {e}"),
-                }
                 pause();
             }
             "8" => {
@@ -605,12 +595,11 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         None => menu(),
-        Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|launch|launch-audit|backup|restore|preset low|medium|high|valocraft]"),
+        Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|launch|backup|restore|preset low|medium|high]"),
         Some("version" | "--version") => println!("{VERSION}"),
         Some("status") => show_result(nvapi::status()),
         Some("inspect") => show_result(nvapi::inspect_valorant()),
         Some("launch") => show_result(launcher::launch_client_and_wait_for_game()),
-        Some("launch-audit") => show_result(launch_and_audit_after_start()),
         Some("backup") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
             show_result(nvapi::backup(&path));
@@ -618,12 +607,12 @@ fn main() {
         }
         Some("preset") => {
             let preset=args.next().unwrap_or_default().to_ascii_lowercase();
-            let value=match preset.as_str() { "low"=>Some(0x08),"medium"=>Some(0x10),"high"=>Some(0x18),"valocraft"=>Some(0x36),_=>None };
+            let value=match preset.as_str() { "low"=>Some(0x08),"medium"=>Some(0x10),"high"=>Some(0x18),_=>None };
             if let Some(value)=value {
                 if confirm("Apply VALORANT NVIDIA preset? A safety backup will be created first.") {
                     match nvapi::apply_preset(value) { Ok(path)=>println!("Preset applied. Backup: {}",path.display()),Err(e)=>show_result(Err(e)) }
                 }
-            } else { eprintln!("Preset must be low, medium, high, or valocraft."); std::process::exit(2); }
+            } else { eprintln!("Preset must be low, medium, or high."); std::process::exit(2); }
         }
         Some("restore") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
