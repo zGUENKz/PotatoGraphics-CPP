@@ -85,3 +85,15 @@ cargo build --release --target x86_64-pc-windows-msvc
 ```
 
 GitHub Actions builds and publishes the standalone Windows x64 executable to Releases.
+
+## Optional Direct3D telemetry tool
+
+The release also includes a separate `potato-graphics-detector-windows-x64.exe` utility, implemented as a read-only Windows ETW consumer. It reports VALORANT process lifecycle and observed Direct3D 11 / DXGI graphics events. It is independent of the main Potato Graphics menu and does not change NVIDIA profiles, inject into the game, or alter Vanguard.
+
+- Run this separate tool from an elevated terminal (Administrator).
+- Start it before launching VALORANT; it cannot replay events from before monitoring begins.
+- It does not monitor Direct3D 12 and a detected D3D11 device does not prove that game rendering has started or that an NVIDIA setting was applied.
+- If telemetry is unavailable or permissions are insufficient, the detector reports the error rather than changing system security settings.
+- This tool is optional; the main `potato-graphics-windows-x64.exe` workflow and its auto-exit behavior remain unchanged.
+
+See [docs/DIRECT3D_DETECTOR.md](docs/DIRECT3D_DETECTOR.md) for event meanings, validation evidence, limits, and remaining hardware tests.
