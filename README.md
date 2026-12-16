@@ -1,6 +1,6 @@
 # Potato Graphics
 
-**v0.5.4 — one-shot Riot Client launcher and DRS write protection.**
+**v0.6.2 — DRS fresh-session verification and VALORANT-aware auto-exit.**
 
 Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-party Rust crates are required to run the release executable.
 
@@ -10,11 +10,13 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 - Inspect the VALORANT application profile without changing it.
 - Export and restore NVIDIA driver profile backups.
 - Apply VALORANT Low / Medium / High LOD presets through NVIDIA DRS.
+- Set Antialiasing - Transparency Supersampling to `0x08` (Replay Mode All) and Driver Controlled LOD Bias to `0x00`.
 - Automatically export a timestamped full DRS backup before applying a preset.
-- Launch the official Riot Client with VALORANT launch parameters, then exit immediately.
-- Offer a combined preset-and-launch workflow.
-- Block preset application and backup restoration while Riot Client helper processes or VALORANT are running.
-- No background watcher, private Riot API automation, input automation, injection, process hiding, or Vanguard interaction.
+- Verify all three requested DRS values again in a **new DRS session** after saving, rather than relying only on same-session readback.
+- Launch the official Riot Client and wait for `VALORANT-Win64-Shipping.exe` to appear for three consecutive checks before Potato Graphics exits.
+- Keep Potato Graphics open and show a timeout error if the game process does not appear within 10 minutes.
+- Block DRS preset application and backup restoration while Riot Client helper processes or VALORANT are running.
+- No private Riot API automation, input automation, injection, process hiding, or Vanguard interaction.
 - Does not edit NVDRSDB0.BIN / NVDRSDB1.BIN directly.
 
 ## Menu
@@ -24,8 +26,8 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 3. Restore NVIDIA driver profiles
 4. VALORANT NVIDIA preset
 5. Inspect VALORANT NVIDIA profile (read-only)
-6. Launch Riot Client (Potato exits after launch)
-7. Apply preset + launch Riot Client (auto-exit)
+6. Launch Riot Client (wait for VALORANT, then exit)
+7. Apply preset + wait for VALORANT (auto-exit)
 8. About
 0. Exit
 
@@ -35,24 +37,36 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 potato-graphics.exe status
 potato-graphics.exe inspect
 potato-graphics.exe backup
-potato-graphics.exe backup "D:\Backups\nvidia.nvdrs"
+potato-graphics.exe backup "D:\\Backups\\nvidia.nvdrs"
 potato-graphics.exe preset low
 potato-graphics.exe preset medium
 potato-graphics.exe preset high
 potato-graphics.exe launch
 potato-graphics.exe restore
-potato-graphics.exe restore "D:\Backups\nvidia.nvdrs"
+potato-graphics.exe restore "D:\\Backups\\nvidia.nvdrs"
 ```
 
-Default backup: `%USERPROFILE%\Documents\PotatoGraphics\nvidia-driver-backup.nvdrs`.
+Default backup: `%USERPROFILE%\\Documents\\PotatoGraphics\\nvidia-driver-backup.nvdrs`.
 
 Restore first creates and verifies a timestamped safety backup before importing the selected database. If that backup cannot be created or verified, restore is cancelled.
 
+## DRS persistence verification
+
+After writing the VALORANT profile, Potato Graphics closes the write session and opens a fresh DRS session. It reloads the driver settings and checks these raw DWORD values:
+
+| Setting | ID | Expected value |
+|---|---:|---:|
+| Antialiasing - Transparency Supersampling (Replay Mode All) | `0x10D48A85` | `0x08` |
+| Driver Controlled LOD Bias | `0x00638E8F` | `0x00` |
+| Texture Filtering - LOD Bias | `0x00738E8F` | Selected preset |
+
+This verifies that the values survived a fresh DRS session reload. It cannot guarantee that a future driver update, NVIDIA App action, profile import, or other external change will never overwrite them. Use the read-only Inspect option after a driver update or Windows restart to check the current stored values. DRS readback also does not prove that VALORANT uses those values in-game; driver behavior and available settings can vary by NVIDIA driver version.
+
 ## Riot Client launcher
 
-The launcher starts `RiotClientServices.exe` from standard Windows installation locations using `--launch-product=valorant --launch-patchline=live`, then Potato Graphics exits. Sign in and press Play in the official Riot Client interface. It does not stay resident or monitor the game. Fully exit Riot Client (including its background UI processes) and VALORANT before applying or restoring NVIDIA profiles.
+The launcher starts `RiotClientServices.exe` from standard Windows installation locations using `--launch-product=valorant --launch-patchline=live`. Potato Graphics then remains in the foreground while you sign in and press Play in the official Riot Client interface. It exits only after `VALORANT-Win64-Shipping.exe` is detected for three consecutive one-second checks. If the game does not start within 10 minutes, it reports a timeout and stays open; Riot Client is left running. The launcher does not automate sign-in or Play, and does not interact with Vanguard.
 
-DRS readback confirms stored profile values only; it does not prove that VALORANT uses those values in-game. Driver behavior and available settings can vary by NVIDIA driver version.
+Fully exit Riot Client (including its background UI processes) and VALORANT before applying or restoring NVIDIA profiles.
 
 ## Build
 
