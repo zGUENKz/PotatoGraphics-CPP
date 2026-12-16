@@ -55,11 +55,11 @@ To identify the exact implementation, the next useful evidence is the exact Hidd
 ## Safe engineering direction for Potato Graphics
 
 - Keep the NVAPI DRS path supported and transparent.
-- Use read-only DRS snapshots at 0, 20, 25, and 30 seconds after VALORANT process detection and record the resolved profile plus all target setting values. These checkpoints are time-based approximations of the supplied log, not a D3D-device detector.
+- The product workflow remains: apply the selected profile before launching Riot Client, detect the actual VALORANT game process, confirm it remains present, then exit Potato Graphics. Do not add timer-based post-launch DRS snapshots or a background watcher after game detection.
 - Do not lock, rename, replace, deny access to, or interfere with NVIDIA DLLs or Vanguard. Such behavior can interfere with driver/game security and is not a safe persistence mechanism to reproduce.
 - Do not describe process detection or a fixed delay as Direct3D device detection.
 - A genuine Direct3D-device milestone requires a documented, read-only telemetry source (for example, a validated Windows graphics ETW provider/event schema) or an explicitly supported application signal. Validate the provider and event schema before implementing it; do not guess event IDs.
-- If a later DRS snapshot differs, report the exact profile and setting values observed. A match is evidence only of the stored DRS state at that time, not proof that VALORANT consumed the settings.
+- A read-only DRS inspection can report stored profile values, but a match is not proof that VALORANT consumed those settings in-game.
 
 
 ## External Windows graphics telemetry research
