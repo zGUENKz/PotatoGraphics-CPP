@@ -1,13 +1,48 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-mod launcher;
+mod logging;
 
-const VERSION: &str = "0.6.2";
+macro_rules! println {
+    () => {{ crate::logging::console_line(""); }};
+    ($($arg:tt)*) => {{ crate::logging::console_line(&format!($($arg)*)); }};
+}
+macro_rules! print {
+    ($($arg:tt)*) => {{ crate::logging::console_print(&format!($($arg)*)); }};
+}
+macro_rules! eprintln {
+    () => {{ crate::logging::console_error_line(""); }};
+    ($($arg:tt)*) => {{ crate::logging::console_error_line(&format!($($arg)*)); }};
+}
+
+mod launcher;
+mod win_paths;
+
+const VERSION: &str = "0.6.4";
+
+const NVAPI_EXECUTABLE_NOT_FOUND: i32 = -166;
+const NVAPI_PROFILE_NOT_FOUND: i32 = -163;
+
+fn preset_lod_value(preset: &str) -> Option<u32> {
+    match preset {
+        "low" => Some(0x08),
+        "medium" => Some(0x10),
+        "high" => Some(0x18),
+        _ => None,
+    }
+}
+
+fn is_executable_not_found(status: i32) -> bool {
+    status == NVAPI_EXECUTABLE_NOT_FOUND
+}
+
+fn is_profile_not_found(status: i32) -> bool {
+    status == NVAPI_PROFILE_NOT_FOUND
+}
 
 #[cfg(windows)]
 mod nvapi {
-    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
+    use std::{os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
     use std::ptr;
     use std::os::raw::c_void;
 
@@ -23,7 +58,8 @@ mod nvapi {
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn LoadLibraryW(name: *const u16) -> Handle;
+        fn LoadLibraryExW(name: *const u16, file: Handle, flags: u32) -> Handle;
+        fn GetLastError() -> u32;
         fn GetProcAddress(module: Handle, name: *const i8) -> *mut c_void;
         fn FreeLibrary(module: Handle) -> i32;
     }
@@ -31,8 +67,11 @@ mod nvapi {
 
     type CreateProfile = unsafe extern "system" fn(Handle, *const DrsProfile, *mut Handle) -> i32;
     type FindProfile = unsafe extern "system" fn(Handle, *const u16, *mut Handle) -> i32;
+    type GetProfileInfo = unsafe extern "system" fn(Handle, Handle, *mut DrsProfile) -> i32;
+    type GetBaseProfile = unsafe extern "system" fn(Handle, *mut Handle) -> i32;
     type CreateApplication = unsafe extern "system" fn(Handle, Handle, *const DrsApplication) -> i32;
     type FindApplication = unsafe extern "system" fn(Handle, *const u16, *mut Handle, *mut DrsApplication) -> i32;
+    type DeleteApplicationEx = unsafe extern "system" fn(Handle, Handle, *const DrsApplication) -> i32;
     type SetSetting = unsafe extern "system" fn(Handle, Handle, *const DrsSetting) -> i32;
     type GetSetting = unsafe extern "system" fn(Handle, Handle, u32, *mut DrsSetting) -> i32;
 
@@ -71,21 +110,31 @@ mod nvapi {
         load_file: FileSettings,
         create_profile: CreateProfile,
         find_profile: FindProfile,
+        get_profile_info: GetProfileInfo,
+        get_base_profile: GetBaseProfile,
         create_application: CreateApplication,
         find_application: FindApplication,
+        delete_application_ex: DeleteApplicationEx,
         set_setting: SetSetting,
         get_setting: GetSetting,
     }
 
     impl Api {
         unsafe fn open() -> Result<Self, String> {
-            let mut module = ptr::null_mut();
-            for name in ["nvapi64.dll", "nvapi.dll"] {
-                let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
-                module = LoadLibraryW(wide.as_ptr());
-                if !module.is_null() { break; }
+            // Resolve NVAPI only from the OS-reported System32 directory and restrict
+            // dependency lookup to System32. No executable-directory/current-directory
+            // or PATH fallback is permitted.
+            let dll_path = crate::win_paths::system32_file("nvapi64.dll")?;
+            let wide: Vec<u16> = dll_path.as_os_str().encode_wide().chain(Some(0)).collect();
+            const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+            let module = LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if module.is_null() {
+                return Err(format!(
+                    "Could not load NVIDIA NVAPI from System32 at {} (Win32 error {}). Safe loading is enforced; no fallback search was attempted.",
+                    dll_path.display(),
+                    GetLastError()
+                ));
             }
-            if module.is_null() { return Err("NVIDIA NVAPI DLL not found. Install/update the NVIDIA driver.".into()); }
             let query_ptr = GetProcAddress(module, b"nvapi_QueryInterface\0".as_ptr() as *const i8);
             if query_ptr.is_null() {
                 FreeLibrary(module);
@@ -112,8 +161,11 @@ mod nvapi {
                     load_file: get(query, 0xd3ede889, "DRS_LoadSettingsFromFile")?,
                     create_profile: get(query, 0xcc176068, "DRS_CreateProfile")?,
                     find_profile: get(query, 0x7e4a9a0b, "DRS_FindProfileByName")?,
+                    get_profile_info: get(query, 0x61cd6fd6, "DRS_GetProfileInfo")?,
+                    get_base_profile: get(query, 0xda8466a0, "DRS_GetBaseProfile")?,
                     create_application: get(query, 0x4347a9de, "DRS_CreateApplication")?,
                     find_application: get(query, 0xeee566b2, "DRS_FindApplicationByName")?,
+                    delete_application_ex: get(query, 0xc5ea85a1, "DRS_DeleteApplicationEx")?,
                     set_setting: get(query, 0x577dd202, "DRS_SetSetting")?,
                     get_setting: get(query, 0x73bf8338, "DRS_GetSetting")?,
                 };
@@ -172,32 +224,88 @@ mod nvapi {
             let backup=super::default_backup().parent().unwrap_or(Path::new(".")).join(format!("pre-preset-{stamp}.nvdrs"));
             if let Some(parent)=backup.parent() { std::fs::create_dir_all(parent).map_err(|e|e.to_string())?; }
             let backup_wide=Self::wide_path(&backup)?;
+            let mut target_profile_name = String::new();
             self.with_session(|session| unsafe {
                 let backup_status=(self.save_file)(session,backup_wide.as_ptr());
                 if backup_status!=0 { return Err(format!("Automatic safety backup failed: {backup_status}. No settings were changed.")); }
+                let backup_size=std::fs::metadata(&backup).map_err(|e|format!("Automatic safety backup verification failed: {e}. No settings were changed."))?.len();
+                if backup_size==0 { return Err("Automatic safety backup is empty. No settings were changed.".into()); }
 
                 let app_name=wide_array("VALORANT-Win64-Shipping.exe");
                 let mut profile:Handle=ptr::null_mut();
                 let mut app:DrsApplication=std::mem::zeroed();
                 app.version=(std::mem::size_of::<DrsApplication>() as u32)|(4<<16);
                 let found=(self.find_application)(session,app_name.as_ptr(),&mut profile,&mut app);
-                if found!=0 {
-                    let profile_name=wide_array("Valorant");
-                    let profile_status=(self.find_profile)(session,profile_name.as_ptr(),&mut profile);
-                    if profile_status!=0 {
+                let original_profile=profile;
+
+                // Only the documented "executable not found" status permits fallback
+                // profile creation. Ambiguous names and all other NVAPI errors fail closed.
+                if found != 0 && !super::is_executable_not_found(found) {
+                    return Err(format!(
+                        "DRS_FindApplicationByName failed for VALORANT (NVAPI {found}). No profile was modified. If the executable name is ambiguous, resolve its full path before retrying."
+                    ));
+                }
+
+                let mut use_fallback_profile = super::is_executable_not_found(found);
+                if found == 0 {
+                    let mut global_profile:Handle=ptr::null_mut();
+                    let global_status=(self.get_base_profile)(session,&mut global_profile);
+                    if global_status!=0 {
+                        return Err(format!("DRS_GetBaseProfile failed: {global_status}. Safety backup: {}",backup.display()));
+                    }
+                    use_fallback_profile = original_profile == global_profile;
+                    let mut info:DrsProfile=std::mem::zeroed();
+                    info.version=(std::mem::size_of::<DrsProfile>() as u32)|(1<<16);
+                    let info_status=(self.get_profile_info)(session,original_profile,&mut info);
+                    if info_status!=0 {
+                        return Err(format!("DRS_GetProfileInfo failed for VALORANT's current profile: {info_status}. Safety backup: {}",backup.display()));
+                    }
+                    let raw_name=std::ptr::addr_of!(info.name).read_unaligned();
+                    let name_len=raw_name.iter().position(|c|*c==0).unwrap_or(raw_name.len());
+                    let current_profile_name=String::from_utf16_lossy(&raw_name[..name_len]);
+                    println!("VALORANT executable currently belongs to NVIDIA profile: {current_profile_name}");
+                }
+
+                if use_fallback_profile {
+                    let fallback_name=wide_array("Valorant");
+                    let profile_status=(self.find_profile)(session,fallback_name.as_ptr(),&mut profile);
+                    if super::is_profile_not_found(profile_status) {
                         let mut new_profile:DrsProfile=std::mem::zeroed();
                         new_profile.version=(std::mem::size_of::<DrsProfile>() as u32)|(1<<16);
-                        new_profile.name=profile_name;
+                        new_profile.name=fallback_name;
                         new_profile.gpu_support=1;
                         let status=(self.create_profile)(session,&new_profile,&mut profile);
-                        if status!=0 { return Err(format!("DRS_CreateProfile failed: {status}. Safety backup: {}",backup.display())); }
+                        if status!=0 { return Err(format!("DRS_CreateProfile(Valorant) failed: {status}. Safety backup: {}",backup.display())); }
+                    } else if profile_status!=0 {
+                        return Err(format!("DRS_FindProfileByName(Valorant) failed: {profile_status}. Safety backup: {}",backup.display()));
                     }
+
+                    // Move the exact application record out of Global before adding it
+                    // to the dedicated profile. Creating it first can fail because DRS
+                    // does not allow one executable to be owned by two profiles.
+                    if found == 0 {
+                        let delete_status=(self.delete_application_ex)(session,original_profile,&app);
+                        if delete_status!=0 {
+                            return Err(format!("DRS_DeleteApplicationEx could not remove VALORANT from Global ({delete_status}). The write session was not saved; safety backup: {}",backup.display()));
+                        }
+                    }
+
                     let mut new_app:DrsApplication=std::mem::zeroed();
                     new_app.version=(std::mem::size_of::<DrsApplication>() as u32)|(4<<16);
                     new_app.app_name=app_name;
                     new_app.friendly_name=wide_array("VALORANT");
                     let status=(self.create_application)(session,profile,&new_app);
-                    if status!=0 { return Err(format!("DRS_CreateApplication failed: {status}. Safety backup: {}",backup.display())); }
+                    if status!=0 { return Err(format!("DRS_CreateApplication in Valorant profile failed: {status}. Safety backup: {}",backup.display())); }
+                    target_profile_name="Valorant".to_string();
+                    println!("Created/selected dedicated Valorant profile for the executable.");
+                } else {
+                    let mut info:DrsProfile=std::mem::zeroed();
+                    info.version=(std::mem::size_of::<DrsProfile>() as u32)|(1<<16);
+                    let info_status=(self.get_profile_info)(session,profile,&mut info);
+                    if info_status!=0 { return Err(format!("DRS_GetProfileInfo failed: {info_status}. Safety backup: {}",backup.display())); }
+                    let raw_name=std::ptr::addr_of!(info.name).read_unaligned();
+                    let name_len=raw_name.iter().position(|c|*c==0).unwrap_or(raw_name.len());
+                    target_profile_name=String::from_utf16_lossy(&raw_name[..name_len]);
                 }
 
                 let settings=[(0x10D48A85u32,0x08u32),(0x00638E8Fu32,0u32),(0x00738E8Fu32,lod_value)];
@@ -228,13 +336,34 @@ mod nvapi {
                 if found!=0 {
                     return Err(format!("Persistence verification failed: VALORANT application profile lookup returned {found}. Safety backup: {}",backup.display()));
                 }
+                let mut info:DrsProfile=std::mem::zeroed();
+                info.version=(std::mem::size_of::<DrsProfile>() as u32)|(1<<16);
+                let info_status=(self.get_profile_info)(session,profile,&mut info);
+                if info_status!=0 {
+                    return Err(format!("Persistence verification could not identify the executable's owning profile: {info_status}. Safety backup: {}",backup.display()));
+                }
+                let raw_name=std::ptr::addr_of!(info.name).read_unaligned();
+                let name_len=raw_name.iter().position(|c|*c==0).unwrap_or(raw_name.len());
+                let verified_profile_name=String::from_utf16_lossy(&raw_name[..name_len]);
+                println!("Verified VALORANT executable profile after fresh DRS reload: {verified_profile_name}");
+                let mut global_profile:Handle=ptr::null_mut();
+                let global_status=(self.get_base_profile)(session,&mut global_profile);
+                if global_status!=0 {
+                    return Err(format!("DRS_GetBaseProfile failed during persistence verification: {global_status}. Safety backup: {}",backup.display()));
+                }
+                if profile == global_profile {
+                    return Err(format!("Profile verification failed: VALORANT still resolves to the Global profile; refusing to report success. Safety backup: {}",backup.display()));
+                }
+                if !verified_profile_name.eq_ignore_ascii_case(&target_profile_name) {
+                    return Err(format!("Profile verification mismatch: settings were written to '{target_profile_name}' but executable resolves to '{verified_profile_name}'. Safety backup: {}",backup.display()));
+                }
 
                 let labels=[
                     (0x10D48A85u32,0x08u32,"Antialiasing - Transparency Supersampling"),
                     (0x00638E8Fu32,0u32,"Driver Controlled LOD Bias"),
                     (0x00738E8Fu32,lod_value,"Texture filtering - LOD Bias"),
                 ];
-                println!("\\nNVIDIA DRS fresh-session persistence verification:");
+                println!("\nNVIDIA DRS fresh-session persistence verification:");
                 for (id,expected,label) in labels {
                     let mut actual:DrsSetting=std::mem::zeroed();
                     actual.version=(std::mem::size_of::<DrsSetting>() as u32)|(1<<16);
@@ -261,14 +390,27 @@ mod nvapi {
                 let mut app: DrsApplication = std::mem::zeroed();
                 app.version = (std::mem::size_of::<DrsApplication>() as u32) | (4 << 16);
                 let found = (self.find_application)(session, app_name.as_ptr(), &mut profile, &mut app);
-                if found != 0 {
-                    println!("VALORANT application profile: NOT FOUND OR LOOKUP FAILED (NVAPI {found})");
-                    println!("VALORANT-Win64-Shipping.exe could not be located in the loaded DRS database.");
+                if super::is_executable_not_found(found) {
+                    println!("VALORANT application profile: NOT FOUND (NVAPI_EXECUTABLE_NOT_FOUND)");
+                    println!("VALORANT-Win64-Shipping.exe is not registered in the loaded DRS database.");
                     println!("This inspection is read-only; no profile or setting was created.");
                     return Ok(());
                 }
+                if found != 0 {
+                    return Err(format!("DRS_FindApplicationByName failed during read-only inspection (NVAPI {found}). No settings were changed."));
+                }
 
                 println!("VALORANT application profile: FOUND");
+                let mut profile_info: DrsProfile = std::mem::zeroed();
+                profile_info.version = (std::mem::size_of::<DrsProfile>() as u32) | (1 << 16);
+                let profile_status = (self.get_profile_info)(session, profile, &mut profile_info);
+                if profile_status == 0 {
+                    let raw_name = std::ptr::addr_of!(profile_info.name).read_unaligned();
+                    let name_len = raw_name.iter().position(|c| *c == 0).unwrap_or(raw_name.len());
+                    println!("Owning NVIDIA profile: {}", String::from_utf16_lossy(&raw_name[..name_len]));
+                } else {
+                    println!("Owning NVIDIA profile: unavailable (NVAPI status {profile_status})");
+                }
                 println!("Executable: VALORANT-Win64-Shipping.exe");
                 println!("\nCurrent NVIDIA DRS values (raw DWORD):");
                 let settings = [
@@ -377,14 +519,43 @@ fn pause() {
     let mut s = String::new();
     let _ = io::stdin().read_line(&mut s);
 }
-fn show_result(result: Result<(), String>) {
-    match result { Ok(()) => println!("\nOperation completed successfully."), Err(e) => println!("\nERROR: {e}") }
+fn result_exit_code<T, E>(result: &Result<T, E>) -> u8 {
+    if result.is_ok() { 0 } else { 1 }
+}
+
+fn show_result(result: Result<(), String>) -> bool {
+    match result {
+        Ok(()) => {
+            println!("\nOperation completed successfully.");
+            true
+        }
+        Err(error) => {
+            println!("\nERROR: {error}");
+            false
+        }
+    }
+}
+
+fn cli_result(result: Result<(), String>) -> std::process::ExitCode {
+    let success = result_exit_code(&result) == 0;
+    let _ = show_result(result);
+    if success { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE }
+}
+
+fn read_line_or_eof<R: io::BufRead>(reader: &mut R) -> io::Result<Option<String>> {
+    let mut line = String::new();
+    match reader.read_line(&mut line)? {
+        0 => Ok(None),
+        _ => Ok(Some(line)),
+    }
 }
 fn confirm(prompt: &str) -> bool {
     print!("{prompt} [y/N]: ");
     let _ = io::stdout().flush();
     let mut answer = String::new();
-    io::stdin().read_line(&mut answer).is_ok() && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    let accepted = io::stdin().read_line(&mut answer).is_ok() && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+    logging::event(&format!("Confirmation '{}': {}", prompt, if accepted { "YES" } else { "NO" }));
+    accepted
 }
 fn menu() {
     loop {
@@ -402,8 +573,23 @@ fn menu() {
         println!("[0] Exit");
         print!("Select: ");
         let _ = io::stdout().flush();
-        let mut choice = String::new();
-        if io::stdin().read_line(&mut choice).is_err() { break; }
+        let input = {
+            let stdin = io::stdin();
+            let mut reader = stdin.lock();
+            read_line_or_eof(&mut reader)
+        };
+        let choice = match input {
+            Ok(Some(line)) => line,
+            Ok(None) => {
+                println!("\nInput closed; exiting menu.");
+                break;
+            }
+            Err(error) => {
+                eprintln!("Could not read menu input: {error}");
+                break;
+            }
+        };
+        logging::event(&format!("Menu selection: {}", choice.trim()));
         match choice.trim() {
             "1" => { show_result(nvapi::status()); pause(); }
             "2" => {
@@ -434,6 +620,7 @@ fn menu() {
                 let _ = io::stdout().flush();
                 let mut selected=String::new();
                 let _ = io::stdin().read_line(&mut selected);
+                logging::event(&format!("Preset menu selection: {}", selected.trim()));
                 let (label,value)=match selected.trim() {
                     "1"=>("Low",0x08),"2"=>("Medium",0x10),"3"=>("High",0x18),
                     _=>{println!("Cancelled; no settings changed.");pause();continue;}
@@ -462,6 +649,7 @@ fn menu() {
                 let _ = io::stdout().flush();
                 let mut selected = String::new();
                 let _ = io::stdin().read_line(&mut selected);
+                logging::event(&format!("Auto-launch preset selection: {}", selected.trim()));
                 let (label, value) = match selected.trim() {
                     "1" => ("Low", 0x08), "2" => ("Medium", 0x10),
                     "3" => ("High", 0x18),
@@ -492,35 +680,127 @@ fn menu() {
         }
     }
 }
-fn main() {
+fn main() -> std::process::ExitCode {
+    let _logger_guard = match logging::init() {
+        Ok((path, guard)) => {
+            logging::event(&format!("Potato Graphics v{VERSION} started"));
+            println!("Log file: {}", path.display());
+            Some(guard)
+        }
+        Err(error) => {
+            eprintln!("WARNING: Could not create log file: {error}");
+            None
+        }
+    };
     let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        None => menu(),
-        Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|launch|backup|restore|preset low|medium|high]"),
-        Some("version" | "--version") => println!("{VERSION}"),
-        Some("status") => show_result(nvapi::status()),
-        Some("inspect") => show_result(nvapi::inspect_valorant()),
-        Some("launch") => show_result(launcher::launch_client_and_wait_for_game()),
+    let command = args.next();
+    logging::event(&format!("Execution mode: {}", command.as_deref().unwrap_or("interactive menu")));
+    match command.as_deref() {
+        None => {
+            menu();
+            std::process::ExitCode::SUCCESS
+        }
+        Some("help" | "--help" | "-h") => {
+            println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|launch|backup|restore|preset low|medium|high]");
+            std::process::ExitCode::SUCCESS
+        }
+        Some("version" | "--version") => {
+            println!("{VERSION}");
+            std::process::ExitCode::SUCCESS
+        }
+        Some("status") => cli_result(nvapi::status()),
+        Some("inspect") => cli_result(nvapi::inspect_valorant()),
+        Some("launch") => cli_result(launcher::launch_client_and_wait_for_game()),
         Some("backup") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
-            show_result(nvapi::backup(&path));
-            println!("Backup path: {}", path.display());
+            let result = nvapi::backup(&path);
+            if result.is_ok() {
+                println!("Backup path: {}", path.display());
+            }
+            cli_result(result)
         }
         Some("preset") => {
-            let preset=args.next().unwrap_or_default().to_ascii_lowercase();
-            let value=match preset.as_str() { "low"=>Some(0x08),"medium"=>Some(0x10),"high"=>Some(0x18),_=>None };
-            if let Some(value)=value {
-                if confirm("Apply VALORANT NVIDIA preset? A safety backup will be created first.") {
-                    match nvapi::apply_preset(value) { Ok(path)=>println!("Preset applied. Backup: {}",path.display()),Err(e)=>show_result(Err(e)) }
+            let preset = args.next().unwrap_or_default().to_ascii_lowercase();
+            match preset_lod_value(&preset) {
+                Some(value) if confirm("Apply VALORANT NVIDIA preset? A safety backup will be created first.") => {
+                    match nvapi::apply_preset(value) {
+                        Ok(path) => {
+                            println!("Preset applied. Safety backup: {}", path.display());
+                            cli_result(Ok(()))
+                        }
+                        Err(error) => cli_result(Err(error)),
+                    }
                 }
-            } else { eprintln!("Preset must be low, medium, or high."); std::process::exit(2); }
+                Some(_) => {
+                    println!("Cancelled; no changes made.");
+                    std::process::ExitCode::SUCCESS
+                }
+                None => {
+                    eprintln!("Preset must be low, medium, or high.");
+                    std::process::ExitCode::from(2)
+                }
+            }
         }
         Some("restore") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
             if confirm("This will import the backup into NVIDIA driver profiles. Continue?") {
-                show_result(nvapi::restore(&path));
-            } else { println!("Cancelled."); }
+                cli_result(nvapi::restore(&path))
+            } else {
+                println!("Cancelled.");
+                std::process::ExitCode::SUCCESS
+            }
         }
-        Some(other) => { eprintln!("Unknown command: {other}"); std::process::exit(2); }
+        Some(other) => {
+            eprintln!("Unknown command: {other}");
+            std::process::ExitCode::from(2)
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{is_executable_not_found, is_profile_not_found, preset_lod_value, read_line_or_eof, result_exit_code, NVAPI_EXECUTABLE_NOT_FOUND, NVAPI_PROFILE_NOT_FOUND};
+    use std::io;
+
+    #[test]
+    fn only_the_three_supported_lod_presets_are_exposed() {
+        assert_eq!(preset_lod_value("low"), Some(0x08));
+        assert_eq!(preset_lod_value("medium"), Some(0x10));
+        assert_eq!(preset_lod_value("high"), Some(0x18));
+        assert_eq!(preset_lod_value("unsupported"), None);
+    }
+
+    #[test]
+    fn only_documented_executable_not_found_status_allows_fallback() {
+        assert_eq!(NVAPI_EXECUTABLE_NOT_FOUND, -166);
+        assert!(is_executable_not_found(-166));
+        assert!(!is_executable_not_found(-167));
+        assert!(!is_executable_not_found(-1));
+    }
+
+    #[test]
+    fn profile_not_found_status_is_distinct_from_other_errors() {
+        assert_eq!(NVAPI_PROFILE_NOT_FOUND, -163);
+        assert!(is_profile_not_found(-163));
+        assert!(!is_profile_not_found(-1));
+    }
+
+    #[test]
+    fn successful_and_failed_operations_have_distinct_exit_codes() {
+        let success: Result<(), &str> = Ok(());
+        let failure: Result<(), &str> = Err("expected test failure");
+        assert_eq!(result_exit_code(&success), 0);
+        assert_eq!(result_exit_code(&failure), 1);
+    }
+
+    #[test]
+    fn closed_stdin_is_reported_as_eof() {
+        let mut input = io::Cursor::new(Vec::<u8>::new());
+        assert_eq!(read_line_or_eof(&mut input).unwrap(), None);
+    }
+
+    #[test]
+    fn menu_input_is_preserved() {
+        let mut input = io::Cursor::new(b"5\n".to_vec());
+        assert_eq!(read_line_or_eof(&mut input).unwrap().as_deref(), Some("5\n"));
     }
 }

@@ -24,7 +24,10 @@ fn riot_client_path() -> Result<PathBuf, String> {
 
 fn process_is_running(image_name: &str) -> Result<bool, String> {
     let filter = format!("IMAGENAME eq {image_name}");
-    let output = Command::new("tasklist")
+    // Resolve tasklist.exe from the OS-reported System32 path. Do not let the
+    // executable directory, current directory, or PATH select a different binary.
+    let tasklist = crate::win_paths::system32_file("tasklist.exe")?;
+    let output = Command::new(tasklist)
         .args(["/FI", filter.as_str(), "/FO", "CSV", "/NH"])
         .output()
         .map_err(|e| format!("Could not query Windows process list: {e}"))?;
@@ -63,10 +66,6 @@ pub fn active_blocking_processes() -> Result<Vec<&'static str>, String> {
         }
     }
     Ok(active)
-}
-
-pub fn game_is_running() -> Result<bool, String> {
-    process_is_running(GAME_PROCESS)
 }
 
 /// Start Riot Client normally, then wait for the real VALORANT game process.
