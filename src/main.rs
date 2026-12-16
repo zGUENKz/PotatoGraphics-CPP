@@ -78,6 +78,7 @@ mod nvapi {
     #[repr(C, packed(4))]
     struct DrsProfile { version:u32, name:[u16;2048], gpu_support:u32, is_predefined:u32, app_count:u32, setting_count:u32 }
 
+    #[derive(Clone, Copy)]
     #[repr(C, packed(4))]
     struct DrsApplication {
         version:u32, is_predefined:u32, app_name:[u16;2048], friendly_name:[u16;2048],
@@ -97,6 +98,12 @@ mod nvapi {
         let mut out=[0u16;2048];
         for (dst,src) in out.iter_mut().zip(value.encode_utf16()) { *dst=src; }
         out
+    }
+
+    unsafe fn decode_wide_field(field: *const [u16; 2048]) -> String {
+        let raw = field.read_unaligned();
+        let length = raw.iter().position(|value| *value == 0).unwrap_or(raw.len());
+        String::from_utf16_lossy(&raw[..length])
     }
 
     struct Api {
@@ -290,10 +297,20 @@ mod nvapi {
                         }
                     }
 
-                    let mut new_app:DrsApplication=std::mem::zeroed();
-                    new_app.version=(std::mem::size_of::<DrsApplication>() as u32)|(4<<16);
-                    new_app.app_name=app_name;
-                    new_app.friendly_name=wide_array("VALORANT");
+                    // When moving an existing executable out of Global, preserve its
+                    // complete DRS application record (launcher, file-in-folder,
+                    // flags and command line) instead of rebuilding a partial record.
+                    // For an executable not registered anywhere, initialize a clean record.
+                    let mut new_app: DrsApplication = if found == 0 {
+                        app
+                    } else {
+                        std::mem::zeroed()
+                    };
+                    new_app.version = (std::mem::size_of::<DrsApplication>() as u32) | (4 << 16);
+                    if found != 0 {
+                        new_app.app_name = app_name;
+                        new_app.friendly_name = wide_array("VALORANT");
+                    }
                     let status=(self.create_application)(session,profile,&new_app);
                     if status!=0 { return Err(format!("DRS_CreateApplication in Valorant profile failed: {status}. Safety backup: {}",backup.display())); }
                     target_profile_name="Valorant".to_string();
@@ -405,13 +422,32 @@ mod nvapi {
                 profile_info.version = (std::mem::size_of::<DrsProfile>() as u32) | (1 << 16);
                 let profile_status = (self.get_profile_info)(session, profile, &mut profile_info);
                 if profile_status == 0 {
-                    let raw_name = std::ptr::addr_of!(profile_info.name).read_unaligned();
-                    let name_len = raw_name.iter().position(|c| *c == 0).unwrap_or(raw_name.len());
-                    println!("Owning NVIDIA profile: {}", String::from_utf16_lossy(&raw_name[..name_len]));
+                    let profile_name = decode_wide_field(std::ptr::addr_of!(profile_info.name));
+                    println!("Owning NVIDIA profile: {profile_name}");
                 } else {
                     println!("Owning NVIDIA profile: unavailable (NVAPI status {profile_status})");
                 }
-                println!("Executable: VALORANT-Win64-Shipping.exe");
+
+                let mut global_profile: Handle = ptr::null_mut();
+                let global_status = (self.get_base_profile)(session, &mut global_profile);
+                if global_status == 0 {
+                    if profile == global_profile {
+                        println!("Profile resolution: GLOBAL DRIVER PROFILE");
+                        println!("WARNING: VALORANT currently resolves to Global, not a dedicated game profile.");
+                    } else {
+                        println!("Profile resolution: application-specific profile");
+                    }
+                } else {
+                    println!("Profile resolution: could not compare with Global (NVAPI status {global_status})");
+                }
+
+                println!("Executable: {}", decode_wide_field(std::ptr::addr_of!(app.app_name)));
+                println!("Application record:");
+                println!("  Friendly name: {}", decode_wide_field(std::ptr::addr_of!(app.friendly_name)));
+                println!("  Launcher: {}", decode_wide_field(std::ptr::addr_of!(app.launcher)));
+                println!("  File in folder: {}", decode_wide_field(std::ptr::addr_of!(app.file_in_folder)));
+                println!("  Flags: 0x{:08X}", std::ptr::addr_of!(app.flags).read_unaligned());
+                println!("  Command line: {}", decode_wide_field(std::ptr::addr_of!(app.command_line)));
                 println!("\nCurrent NVIDIA DRS values (raw DWORD):");
                 let settings = [
                     (0x10D48A85u32, "Antialiasing - Transparency Supersampling Replay Mode"),
