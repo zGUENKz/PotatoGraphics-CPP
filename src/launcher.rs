@@ -190,6 +190,15 @@ fn start_graphics_monitor() -> Option<(Receiver<GraphicsMonitorMessage>, Arc<Ato
             let _ = worker.join();
             None
         }
+        Ok(message) => {
+            let mut swap_chain_pid = None;
+            let mut monitor_ended = false;
+            handle_graphics_message(message, &mut swap_chain_pid, &mut monitor_ended);
+            println!("Unexpected ETW event during monitor startup; ignoring this monitor.");
+            cancel.store(true, Ordering::SeqCst);
+            let _ = worker.join();
+            None
+        }
         Err(error) => {
             println!("Graphics ETW did not become ready ({error}); using process-only launch confirmation.");
             cancel.store(true, Ordering::SeqCst);
@@ -293,7 +302,7 @@ pub fn launch_client_and_wait_for_game() -> Result<(), String> {
             handle_graphics_message(message, &mut swap_chain_pid, &mut monitor_ended);
         }
 
-        if let Some(pid) = swap_chain_pid {
+        if swap_chain_pid.is_some() {
             println!("Graphics initialization milestone confirmed. Potato Graphics can now exit.");
             return Ok(());
         }
