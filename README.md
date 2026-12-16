@@ -15,6 +15,7 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 - Verify all three requested DRS values again in a **new DRS session** after saving, rather than relying only on same-session readback.
 - Launch the official Riot Client and wait for `VALORANT-Win64-Shipping.exe` to appear for three consecutive checks before Potato Graphics exits.
 - Keep Potato Graphics open and show a timeout error if the game process does not appear within 10 minutes.
+- Optional post-launch audit: after VALORANT is detected, wait 25 seconds and read the VALORANT DRS profile again in a fresh session (read-only), approximating the timing observed in the supplied HiddenDisplay logs.
 - Block DRS preset application and backup restoration while Riot Client helper processes or VALORANT are running.
 - No private Riot API automation, input automation, injection, process hiding, or Vanguard interaction.
 - Does not edit NVDRSDB0.BIN / NVDRSDB1.BIN directly.
@@ -42,6 +43,7 @@ potato-graphics.exe preset low
 potato-graphics.exe preset medium
 potato-graphics.exe preset high
 potato-graphics.exe launch
+potato-graphics.exe launch-audit
 potato-graphics.exe restore
 potato-graphics.exe restore "D:\\Backups\\nvidia.nvdrs"
 ```
@@ -67,6 +69,12 @@ This verifies that the values survived a fresh DRS session reload. It cannot gua
 The launcher starts `RiotClientServices.exe` from standard Windows installation locations using `--launch-product=valorant --launch-patchline=live`. Potato Graphics then remains in the foreground while you sign in and press Play in the official Riot Client interface. It exits only after `VALORANT-Win64-Shipping.exe` is detected for three consecutive one-second checks. If the game does not start within 10 minutes, it reports a timeout and stays open; Riot Client is left running. The launcher does not automate sign-in or Play, and does not interact with Vanguard.
 
 Fully exit Riot Client (including its background UI processes) and VALORANT before applying or restoring NVIDIA profiles.
+
+## Post-launch DRS audit
+
+Use `launch-audit` (or menu option 9) to start Riot Client normally, wait until the real VALORANT game process is detected, then wait 25 seconds and inspect the owning NVIDIA profile plus the three stored setting values in a fresh DRS session. The 25-second delay is based on the interval in the user's HiddenDisplay log between game-process launch confirmation and its Direct3D-device message; Potato Graphics does **not** claim to detect Direct3D device creation.
+
+This audit is read-only: it does not write settings, lock or replace NVIDIA DLLs, modify Vanguard, or prevent another component from changing the profile. It records the values visible through NVAPI DRS at the audit time. A mismatch indicates that the stored profile values differ after launch and warrants further diagnosis; a match does not prove that the game consumed the settings or that they cannot change later.
 
 ## Build
 
