@@ -1,0 +1,37 @@
+name: Detector tests
+
+on:
+  push:
+    branches: ['feature/d3d-detector']
+  pull_request:
+    paths: ['src/detector/**', 'src/lib.rs', 'tests/detector_*', 'examples/detect.rs']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format (detector files only)
+        run: rustfmt --edition 2021 --check src/lib.rs examples/detect.rs tests/detector_events.rs tests/detector_state.rs tests/detector_correlation.rs tests/detector_windows.rs
+      - name: Check
+        run: cargo check --all-targets
+      - name: Clippy (library)
+        run: cargo clippy --lib -- -D warnings
+      - name: Unit tests
+        run: cargo test
+      - name: Live ETW test (real process, real D3D11 device on WARP)
+        run: cargo test --test detector_windows -- --ignored --nocapture
+      - name: Release build
+        run: cargo build --release --bins --examples
+      - uses: actions/upload-artifact@v4
+        with:
+          name: detector-example-windows-x64
+          path: target/release/examples/detect.exe
+          if-no-files-found: error
