@@ -445,10 +445,10 @@ fn launch_and_audit_after_start() -> Result<(), String> {
                 "VALORANT exited before the {label} DRS snapshot. No settings were changed."
             ));
         }
-        println!("\\n=== NVIDIA DRS SNAPSHOT: {label} (READ-ONLY) ===");
+        println!("\n=== NVIDIA DRS SNAPSHOT: {label} (READ-ONLY) ===");
         nvapi::inspect_valorant()?;
     }
-    println!("\\nAll post-launch DRS snapshots completed. No NVIDIA settings were changed.");
+    println!("\nAll post-launch DRS snapshots completed. No NVIDIA settings were changed.");
     Ok(())
 }
 
