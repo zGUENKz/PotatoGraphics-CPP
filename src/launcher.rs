@@ -1,6 +1,6 @@
 use std::{env, path::PathBuf, process::Command, sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver}, Arc}, thread::{self, JoinHandle}, time::{Duration, Instant}};
 
-use potato_graphics::detector::{self, DetectorConfig, GraphicsKind, Record};
+use potato_graphics::detector::{self, DetectorConfig, GraphicsKind, Record, Summary};
 
 const GAME_PROCESS: &str = "VALORANT-Win64-Shipping.exe";
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(600);
@@ -72,8 +72,58 @@ pub fn active_blocking_processes() -> Result<Vec<&'static str>, String> {
 
 enum GraphicsMonitorMessage {
     Ready,
+    ProcessDetected { pid: u32, already_running: bool },
+    ProcessExited { pid: u32 },
+    GraphicsObserved { pid: u32, kind: GraphicsKind },
     SwapChain { pid: u32 },
-    Finished(Result<(), String>),
+    Finished(Result<Summary, String>),
+}
+
+fn report_etw_summary(summary: &Summary) {
+    for (provider, error) in &summary.unavailable {
+        println!("ETW provider unavailable: {provider} ({error})");
+    }
+    println!(
+        "ETW counters: events_lost={}, events_dropped={}, decode_errors={}",
+        summary.events_lost, summary.events_dropped, summary.decode_errors
+    );
+}
+
+fn handle_graphics_message(
+    message: GraphicsMonitorMessage,
+    swap_chain_pid: &mut Option<u32>,
+    monitor_ended: &mut bool,
+) {
+    match message {
+        GraphicsMonitorMessage::Ready => {}
+        GraphicsMonitorMessage::ProcessDetected { pid, already_running } => {
+            println!(
+                "ETW process start observed for VALORANT PID {pid}{}.",
+                if already_running { " (already running at monitor startup)" } else { "" }
+            );
+        }
+        GraphicsMonitorMessage::ProcessExited { pid } => {
+            println!("ETW observed VALORANT PID {pid} exit.");
+        }
+        GraphicsMonitorMessage::GraphicsObserved { pid, kind } => {
+            println!("ETW graphics event for PID {pid}: {}.", kind.label());
+            if kind == GraphicsKind::D3d11DeviceCreated {
+                println!("D3D11 device creation is diagnostic evidence only; waiting for DXGI swap chain.");
+            }
+        }
+        GraphicsMonitorMessage::SwapChain { pid } => {
+            println!("DXGI swap-chain event observed for VALORANT PID {pid}.");
+            *swap_chain_pid = Some(pid);
+        }
+        GraphicsMonitorMessage::Finished(Ok(summary)) => {
+            report_etw_summary(&summary);
+            *monitor_ended = true;
+        }
+        GraphicsMonitorMessage::Finished(Err(error)) => {
+            println!("Graphics ETW stopped ({error}).");
+            *monitor_ended = true;
+        }
+    }
 }
 
 /// Start a read-only ETW consumer before Riot Client is launched. It observes
@@ -87,17 +137,34 @@ fn start_graphics_monitor() -> Option<(Receiver<GraphicsMonitorMessage>, Arc<Ato
     let worker = thread::spawn(move || {
         let config = DetectorConfig {
             timeout: Some(LAUNCH_TIMEOUT + Duration::from_secs(60)),
-            stop_when_target_exits: true,
+            // Keep listening across short-lived/restarted game processes. A
+            // bootstrap process can exit before the actual render process starts.
+            stop_when_target_exits: false,
             ..DetectorConfig::default()
         };
         let result = detector::run(&config, worker_cancel.clone(), |record| match record {
             Record::Ready => { let _ = sender.send(GraphicsMonitorMessage::Ready); }
-            Record::Graphics { pid, kind: GraphicsKind::DxgiSwapChainCreated, .. } => {
-                let _ = sender.send(GraphicsMonitorMessage::SwapChain { pid: *pid });
-                worker_cancel.store(true, Ordering::SeqCst);
+            Record::ProcessDetected { pid, already_running, .. } => {
+                let _ = sender.send(GraphicsMonitorMessage::ProcessDetected {
+                    pid: *pid,
+                    already_running: *already_running,
+                });
+            }
+            Record::ProcessExited { pid, .. } => {
+                let _ = sender.send(GraphicsMonitorMessage::ProcessExited { pid: *pid });
+            }
+            Record::Graphics { pid, kind, .. } => {
+                let _ = sender.send(GraphicsMonitorMessage::GraphicsObserved {
+                    pid: *pid,
+                    kind: *kind,
+                });
+                if *kind == GraphicsKind::DxgiSwapChainCreated {
+                    let _ = sender.send(GraphicsMonitorMessage::SwapChain { pid: *pid });
+                    worker_cancel.store(true, Ordering::SeqCst);
+                }
             }
             _ => {}
-        }).map(|_| ()).map_err(|error| error.to_string());
+        }).map_err(|error| error.to_string());
         let _ = sender.send(GraphicsMonitorMessage::Finished(result));
     });
 
@@ -111,13 +178,23 @@ fn start_graphics_monitor() -> Option<(Receiver<GraphicsMonitorMessage>, Arc<Ato
             let _ = worker.join();
             None
         }
-        Ok(GraphicsMonitorMessage::Finished(Ok(()))) => {
+        Ok(GraphicsMonitorMessage::Finished(Ok(summary))) => {
+            report_etw_summary(&summary);
             println!("Graphics ETW ended during startup; using process-only launch confirmation.");
             let _ = worker.join();
             None
         }
         Ok(GraphicsMonitorMessage::SwapChain { .. }) => {
             println!("Graphics event arrived before launch; ignoring ETW monitor.");
+            cancel.store(true, Ordering::SeqCst);
+            let _ = worker.join();
+            None
+        }
+        Ok(message) => {
+            let mut swap_chain_pid = None;
+            let mut monitor_ended = false;
+            handle_graphics_message(message, &mut swap_chain_pid, &mut monitor_ended);
+            println!("Unexpected ETW event during monitor startup; ignoring this monitor.");
             cancel.store(true, Ordering::SeqCst);
             let _ = worker.join();
             None
@@ -204,18 +281,12 @@ pub fn launch_client_and_wait_for_game() -> Result<(), String> {
         while Instant::now() < deadline {
             let remaining = deadline.saturating_duration_since(Instant::now());
             match receiver.recv_timeout(remaining.min(Duration::from_millis(250))) {
-                Ok(GraphicsMonitorMessage::SwapChain { pid }) => {
-                    swap_chain_pid = Some(pid);
-                    break;
-                }
-                Ok(GraphicsMonitorMessage::Finished(result)) => {
-                    if let Err(error) = result {
-                        println!("Graphics ETW stopped ({error}).");
+                Ok(message) => {
+                    handle_graphics_message(message, &mut swap_chain_pid, &mut monitor_ended);
+                    if swap_chain_pid.is_some() || monitor_ended {
+                        break;
                     }
-                    monitor_ended = true;
-                    break;
                 }
-                Ok(GraphicsMonitorMessage::Ready) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     monitor_ended = true;
@@ -225,15 +296,19 @@ pub fn launch_client_and_wait_for_game() -> Result<(), String> {
         }
         cancel.store(true, Ordering::SeqCst);
         let _ = worker.join();
+        // The worker sends its final counters after stopping. Drain messages
+        // that raced with cancellation so a late DXGI event is not discarded.
+        while let Ok(message) = receiver.try_recv() {
+            handle_graphics_message(message, &mut swap_chain_pid, &mut monitor_ended);
+        }
 
-        if let Some(pid) = swap_chain_pid {
-            println!("DXGI swap-chain event observed for VALORANT PID {pid}.");
+        if swap_chain_pid.is_some() {
             println!("Graphics initialization milestone confirmed. Potato Graphics can now exit.");
             return Ok(());
         }
 
         if !process_is_running(GAME_PROCESS)? {
-            return Err("VALORANT exited before a DXGI swap-chain event was observed. Potato Graphics will remain open.".into());
+            return Err("VALORANT process exited before a DXGI swap-chain event was observed. ETW diagnostics are logged above; check Riot/Vanguard or the game crash reason. Potato Graphics will remain open.".into());
         }
         println!(
             "{}; falling back to stable process detection.",

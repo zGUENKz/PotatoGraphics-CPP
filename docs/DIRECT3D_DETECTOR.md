@@ -80,9 +80,11 @@ normally or showed a Vanguard message.
 6. Ctrl+C and closing the window: `logman query -ets` should not list
    `PotatoGraphicsDetector` afterwards.
 
-## Integration (v0.6.5)
+## Integration (v0.6.6)
 
-`launcher.rs` starts this read-only ETW consumer before launching Riot Client. It waits for the target process and then prefers a DXGI swap-chain event correlated to VALORANT. If ETW cannot start (for example, permissions/provider availability) or no swap-chain event is observed within 30 seconds, it falls back to the existing stable process check. The fallback is explicitly logged and does not claim Direct3D initialization. The monitor is cancelled and joined before Potato Graphics exits or returns an error. No NVIDIA DLL access, ACL, file, or Vanguard state is changed.
+`launcher.rs` starts this read-only ETW consumer before launching Riot Client. It waits for the target process and then prefers a DXGI swap-chain event correlated to VALORANT. The monitor no longer stops automatically when one target process exits: it keeps listening through the 30-second observation window so a short-lived bootstrap process can exit and a replacement game process can still be observed. Process start/exit records, D3D11 device events, DXGI events, provider availability, and ETW loss/decode counters are written to the persistent log.
+
+If ETW cannot start (for example, permissions/provider availability) or no swap-chain event is observed within 30 seconds, it falls back to the existing stable process check only if the game process is still running. If the process has exited, it reports that separately and keeps Potato Graphics open; this does not diagnose the cause of the game exit. The monitor is cancelled and joined before Potato Graphics exits or returns an error. No NVIDIA DLL access, ACL, file, or Vanguard state is changed.
 
 The library target is `potato_graphics`.
 
