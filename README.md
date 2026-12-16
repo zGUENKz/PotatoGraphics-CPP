@@ -1,6 +1,6 @@
 # Potato Graphics
 
-**v0.6.3 — VALORANT NVIDIA profile targeting and fresh-session DRS verification.**
+**v0.6.4 — Persistent diagnostic logs for NVIDIA DRS and auto-exit workflows.**
 
 Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-party Rust crates are required to run the release executable.
 
@@ -18,6 +18,10 @@ Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-p
 - Block DRS preset application and backup restoration while Riot Client helper processes or VALORANT are running.
 - No private Riot API automation, input automation, injection, process hiding, or Vanguard interaction.
 - Does not edit NVDRSDB0.BIN / NVDRSDB1.BIN directly.
+
+## Logs
+
+Every application run creates a separate diagnostic log and flushes each output/event to disk, so the log remains available even when the auto-exit flow closes Potato Graphics after VALORANT is detected. Logs are stored at `%LOCALAPPDATA%\\PotatoGraphics\\Logs\\` (or the Windows temporary directory if Local AppData is unavailable). The log includes menu selections, confirmation responses, console output, NVAPI/DRS status messages, backup paths, launcher milestones, and errors. Logs can contain Windows file paths and driver-profile details; review them before sharing.
 
 ## Menu
 
