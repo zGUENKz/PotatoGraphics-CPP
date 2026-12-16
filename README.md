@@ -1,6 +1,6 @@
 # Potato Graphics
 
-**v0.6.7 — Idempotent NVIDIA DRS preset application.**
+**v0.6.8 — Read-only DRS diagnostics.**
 
 Lightweight standalone Rust CLI for Windows x64. No Rust installation or third-party Rust crates are required to run the release executable.
 
@@ -33,6 +33,7 @@ Every application run creates a separate diagnostic log and flushes each output/
 6. Launch Riot Client (wait for VALORANT, then exit)
 7. Apply preset + wait for VALORANT (auto-exit)
 8. About
+9. Save DRS diagnostic report (read-only)
 0. Exit
 
 ## Commands
@@ -40,6 +41,7 @@ Every application run creates a separate diagnostic log and flushes each output/
 ```text
 potato-graphics.exe status
 potato-graphics.exe inspect
+potato-graphics.exe diagnose [label]
 potato-graphics.exe backup
 potato-graphics.exe backup "D:\\Backups\\nvidia.nvdrs"
 potato-graphics.exe preset low
@@ -63,6 +65,10 @@ The current lookup uses the executable name used by the HiddenDisplay reference.
 ## Avoiding redundant profile writes
 
 Before applying a preset, Potato Graphics reads each target setting from the selected DRS profile. If all requested values already match, it skips `DRS_SetSetting` and `DRS_SaveSettings` entirely (while still performing the fresh-session verification). This avoids needlessly marking the driver profile as changed on repeated runs. If any value or the application-profile ownership must change, the required DRS changes are saved normally.
+
+## Read-only diagnostic report
+
+`diagnose` enumerates every DRS profile and records which ones register `VALORANT-Win64-Shipping.exe`, the three target values and where each is inherited from, the driver version, database file times and running Riot processes. It writes to `Documents\\PotatoGraphics\\diagnostics\\` and changes no NVIDIA setting. The VALORANT "Driver configuration has changed" warning is **not** known to be fixed; see [the investigation](docs/DRIVER_CONFIG_WARNING_INVESTIGATION.md).
 
 ## DRS persistence verification
 

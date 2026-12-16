@@ -36,7 +36,7 @@ extern "system" {
     fn GetLocalTime(system_time: *mut WinSystemTime);
 }
 
-fn timestamp() -> String {
+pub(crate) fn timestamp() -> String {
     #[cfg(windows)]
     unsafe {
         let mut value = WinSystemTime {

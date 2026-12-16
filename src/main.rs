@@ -15,10 +15,11 @@ macro_rules! eprintln {
     ($($arg:tt)*) => {{ crate::logging::console_error_line(&format!($($arg)*)); }};
 }
 
+mod drs_plan;
 mod launcher;
 mod win_paths;
 
-const VERSION: &str = "0.6.7";
+const VERSION: &str = "0.6.8";
 
 const NVAPI_EXECUTABLE_NOT_FOUND: i32 = -166;
 const NVAPI_PROFILE_NOT_FOUND: i32 = -163;
@@ -107,8 +108,37 @@ mod nvapi {
         String::from_utf16_lossy(&raw[..length])
     }
 
+    struct DrsStore<'a> { api:&'a Api, session:Handle, profile:Handle }
+
+    impl crate::drs_plan::SettingStore for DrsStore<'_> {
+        fn read(&mut self, id:u32) -> Result<Option<u32>,i32> {
+            unsafe {
+                let mut setting:DrsSetting=std::mem::zeroed();
+                setting.version=(std::mem::size_of::<DrsSetting>() as u32)|(1<<16);
+                match (self.api.get_setting)(self.session,self.profile,id,&mut setting) {
+                    0 => Ok(Some(std::ptr::addr_of!(setting.current).read_unaligned().dword)),
+                    super::NVAPI_SETTING_NOT_FOUND => Ok(None),
+                    other => Err(other),
+                }
+            }
+        }
+        fn write(&mut self, id:u32, value:u32) -> Result<(),i32> {
+            unsafe {
+                let mut setting:DrsSetting=std::mem::zeroed();
+                setting.version=(std::mem::size_of::<DrsSetting>() as u32)|(1<<16);
+                setting.setting_id=id;
+                setting.current=DrsValue{dword:value};
+                match (self.api.set_setting)(self.session,self.profile,&setting) { 0 => Ok(()), e => Err(e) }
+            }
+        }
+        fn save(&mut self) -> Result<(),i32> {
+            unsafe { match (self.api.save)(self.session) { 0 => Ok(()), e => Err(e) } }
+        }
+    }
+
     struct Api {
         module: Handle,
+        query: QueryInterface,
         unload: Unload,
         create: CreateSession,
         destroy: DestroySession,
@@ -160,6 +190,7 @@ mod nvapi {
                 let init: Initialize = get(query, 0x0150e828, "Initialize")?;
                 let api = Self {
                     module,
+                    query,
                     unload: get(query, 0xd22bdd7e, "Unload")?,
                     create: get(query, 0x0694d52e, "DRS_CreateSession")?,
                     destroy: get(query, 0xdad9cff8, "DRS_DestroySession")?,
@@ -249,31 +280,21 @@ mod nvapi {
 
                 // Only the documented "executable not found" status permits fallback
                 // profile creation. Ambiguous names and all other NVAPI errors fail closed.
-                if found != 0 && !super::is_executable_not_found(found) {
-                    return Err(format!(
-                        "DRS_FindApplicationByName failed for VALORANT (NVAPI {found}). No profile was modified. If the executable name is ambiguous, resolve its full path before retrying."
-                    ));
-                }
-
-                let mut use_fallback_profile = super::is_executable_not_found(found);
+                let mut owner_is_global = false;
                 if found == 0 {
                     let mut global_profile:Handle=ptr::null_mut();
                     let global_status=(self.get_base_profile)(session,&mut global_profile);
                     if global_status!=0 {
                         return Err(format!("DRS_GetBaseProfile failed: {global_status}. Safety backup: {}",backup.display()));
                     }
-                    use_fallback_profile = original_profile == global_profile;
-                    let mut info:DrsProfile=std::mem::zeroed();
-                    info.version=(std::mem::size_of::<DrsProfile>() as u32)|(1<<16);
-                    let info_status=(self.get_profile_info)(session,original_profile,&mut info);
-                    if info_status!=0 {
-                        return Err(format!("DRS_GetProfileInfo failed for VALORANT's current profile: {info_status}. Safety backup: {}",backup.display()));
-                    }
-                    let raw_name=std::ptr::addr_of!(info.name).read_unaligned();
-                    let name_len=raw_name.iter().position(|c|*c==0).unwrap_or(raw_name.len());
-                    let current_profile_name=String::from_utf16_lossy(&raw_name[..name_len]);
+                    owner_is_global = original_profile == global_profile;
+                    let current_profile_name=self.profile_name(session,original_profile).map_err(|status|
+                        format!("DRS_GetProfileInfo failed for VALORANT's current profile: {status}. Safety backup: {}",backup.display()))?;
                     println!("VALORANT executable currently belongs to NVIDIA profile: {current_profile_name}");
                 }
+                let resolution = crate::drs_plan::resolve(found, super::NVAPI_EXECUTABLE_NOT_FOUND, owner_is_global).map_err(|status|
+                    format!("DRS_FindApplicationByName failed for VALORANT (NVAPI {status}). No profile was modified. If the executable name is ambiguous, resolve its full path before retrying."))?;
+                let use_fallback_profile = resolution != crate::drs_plan::Resolution::UseOwner;
 
                 if use_fallback_profile {
                     let fallback_name=wide_array("Valorant");
@@ -319,56 +340,23 @@ mod nvapi {
                     target_profile_name="Valorant".to_string();
                     println!("Created/selected dedicated Valorant profile for the executable.");
                 } else {
-                    let mut info:DrsProfile=std::mem::zeroed();
-                    info.version=(std::mem::size_of::<DrsProfile>() as u32)|(1<<16);
-                    let info_status=(self.get_profile_info)(session,profile,&mut info);
-                    if info_status!=0 { return Err(format!("DRS_GetProfileInfo failed: {info_status}. Safety backup: {}",backup.display())); }
-                    let raw_name=std::ptr::addr_of!(info.name).read_unaligned();
-                    let name_len=raw_name.iter().position(|c|*c==0).unwrap_or(raw_name.len());
-                    target_profile_name=String::from_utf16_lossy(&raw_name[..name_len]);
+                    target_profile_name=self.profile_name(session,profile).map_err(|status|
+                        format!("DRS_GetProfileInfo failed: {status}. Safety backup: {}",backup.display()))?;
                 }
 
-                let settings=[
-                    (0x10D48A85u32,0x08u32,"Antialiasing - Transparency Supersampling"),
-                    (0x00638E8Fu32,0u32,"Driver Controlled LOD Bias"),
-                    (0x00738E8Fu32,lod_value,"Texture filtering - LOD Bias"),
-                ];
-                let mut settings_changed = profile_structure_changed;
-                for (id,value,label) in settings {
-                    let mut current:DrsSetting=std::mem::zeroed();
-                    current.version=(std::mem::size_of::<DrsSetting>() as u32)|(1<<16);
-                    let read_status=(self.get_setting)(session,profile,id,&mut current);
-                    let needs_write = match read_status {
-                        0 => {
-                            let current_value=std::ptr::addr_of!(current.current).read_unaligned().dword;
-                            current_value != value
-                        }
-                        super::NVAPI_SETTING_NOT_FOUND => true,
-                        other => {
-                            return Err(format!("DRS_GetSetting failed before applying 0x{id:08X}: {other}. No setting write was attempted. Safety backup: {}",backup.display()));
-                        }
-                    };
-                    if needs_write {
-                        let mut setting:DrsSetting=std::mem::zeroed();
-                        setting.version=(std::mem::size_of::<DrsSetting>() as u32)|(1<<16);
-                        setting.setting_id=id;
-                        setting.setting_type=0;
-                        setting.setting_location=0;
-                        setting.current=DrsValue{dword:value};
-                        let status=(self.set_setting)(session,profile,&setting);
-                        if status!=0 { return Err(format!("DRS_SetSetting failed for 0x{id:08X}: {status}. Safety backup: {}",backup.display())); }
-                        println!("Updated {label} [0x{id:08X}] to 0x{value:08X}.");
-                        settings_changed = true;
-                    } else {
-                        println!("{label} [0x{id:08X}] already equals 0x{value:08X}; no write needed.");
-                    }
+                let mut store = DrsStore { api: self, session, profile };
+                let report = crate::drs_plan::apply(&mut store, &crate::drs_plan::targets(lod_value), profile_structure_changed)
+                    .map_err(|error| format!("Applying the preset failed: {error:?}. Safety backup: {}",backup.display()))?;
+                for change in &report.changes {
+                    let before = change.before.map_or_else(|| "not set".to_string(), |v| format!("0x{v:08X}"));
+                    let action = if change.needed() { "written" } else { "unchanged" };
+                    println!("{} [0x{:08X}]: {before} -> 0x{:08X} ({action})", change.label, change.id, change.after);
                 }
-                if settings_changed {
-                    let status=(self.save)(session);
-                    if status!=0 { return Err(format!("DRS_SaveSettings failed: {status}. Safety backup: {}",backup.display())); }
-                    println!("NVIDIA DRS profile changes saved.");
+                println!("Application ownership changed: {}", if profile_structure_changed { "yes" } else { "no" });
+                if report.saved {
+                    println!("DRS_SaveSettings called: yes. NVIDIA DRS profile changes saved.");
                 } else {
-                    println!("All requested DRS values already match. Skipped DRS_SaveSettings to avoid an unnecessary driver-profile change.");
+                    println!("DRS_SaveSettings called: no. All requested DRS values already match.");
                 }
                 Ok(())
             })?;
@@ -430,6 +418,20 @@ mod nvapi {
                 Ok(())
             })?;
             Ok(backup)
+        }
+
+        unsafe fn profile_name(&self, session:Handle, profile:Handle) -> Result<String,i32> {
+            Ok(self.profile_info(session,profile)?.0)
+        }
+
+        /// (profile name, number of application records)
+        unsafe fn profile_info(&self, session:Handle, profile:Handle) -> Result<(String,u32),i32> {
+            let mut info:DrsProfile=std::mem::zeroed();
+            info.version=(std::mem::size_of::<DrsProfile>() as u32)|(1<<16);
+            let status=(self.get_profile_info)(session,profile,&mut info);
+            if status!=0 { return Err(status); }
+            let count=std::ptr::addr_of!(info.app_count).read_unaligned();
+            Ok((decode_wide_field(std::ptr::addr_of!(info.name)),count))
         }
 
         pub fn inspect_valorant_profile(&self) -> Result<(), String> {
@@ -502,6 +504,138 @@ mod nvapi {
             })
         }
 
+        unsafe fn optional<T: Copy>(&self, id:u32) -> Option<T> {
+            let p=(self.query)(id);
+            if p.is_null() { None } else { Some(std::mem::transmute_copy(&p)) }
+        }
+
+        /// Read-only snapshot of every DRS fact relevant to VALORANT. Never calls
+        /// SetSetting, SaveSettings or any profile/application mutation.
+        pub fn diagnose(&self, out:&mut Vec<String>) -> Result<(), String> {
+            type EnumProfiles = unsafe extern "system" fn(Handle, u32, *mut Handle) -> i32;
+            type EnumApplications = unsafe extern "system" fn(Handle, Handle, u32, *mut u32, *mut DrsApplication) -> i32;
+            type CurrentGlobal = unsafe extern "system" fn(Handle, *mut Handle) -> i32;
+            type DriverVersion = unsafe extern "system" fn(*mut u32, *mut [u8;64]) -> i32;
+            const END_ENUMERATION: i32 = -7;
+
+            unsafe {
+                if let Some(version_fn) = self.optional::<DriverVersion>(0x2926aaad) {
+                    let mut version=0u32;
+                    let mut branch=[0u8;64];
+                    let status=version_fn(&mut version,&mut branch);
+                    if status==0 {
+                        let end=branch.iter().position(|b|*b==0).unwrap_or(branch.len());
+                        out.push(format!("Driver version: {}.{:02} ({})",version/100,version%100,String::from_utf8_lossy(&branch[..end])));
+                    } else {
+                        out.push(format!("Driver version: unavailable (NVAPI {status})"));
+                    }
+                }
+            }
+            let enum_profiles: EnumProfiles = unsafe { self.optional(0xbc371ee0) }.ok_or("DRS_EnumProfiles unavailable")?;
+            let enum_apps: EnumApplications = unsafe { self.optional(0x7fa2173a) }.ok_or("DRS_EnumApplications unavailable")?;
+            let current_global: Option<CurrentGlobal> = unsafe { self.optional(0x617bff9f) };
+
+            self.with_session(|session| unsafe {
+                let mut base:Handle=ptr::null_mut();
+                let status=(self.get_base_profile)(session,&mut base);
+                if status!=0 { return Err(format!("DRS_GetBaseProfile failed: {status}")); }
+                self.describe_settings(session,base,"Base profile",out);
+                if let Some(current_global)=current_global {
+                    let mut global:Handle=ptr::null_mut();
+                    let status=current_global(session,&mut global);
+                    if status!=0 {
+                        out.push(format!("Current global profile: unavailable (NVAPI {status})"));
+                    } else if global!=base {
+                        self.describe_settings(session,global,"Current global profile",out);
+                    } else {
+                        out.push("Current global profile: same as Base profile".into());
+                    }
+                }
+
+                let exe=crate::drs_plan::VALORANT_EXE;
+                let app_name=wide_array(exe);
+                let mut owner:Handle=ptr::null_mut();
+                let mut app:DrsApplication=std::mem::zeroed();
+                app.version=(std::mem::size_of::<DrsApplication>() as u32)|(4<<16);
+                let found=(self.find_application)(session,app_name.as_ptr(),&mut owner,&mut app);
+                if found==0 {
+                    let name=self.profile_name(session,owner).unwrap_or_else(|s|format!("unavailable (NVAPI {s})"));
+                    out.push(format!("FindApplicationByName({exe}): {name}{}", if owner==base { " [BASE/GLOBAL]" } else { "" }));
+                } else {
+                    out.push(format!("FindApplicationByName({exe}): NVAPI {found}"));
+                }
+
+                let mut associations=Vec::new();
+                let mut handles=Vec::new();
+                let mut errors=0u32;
+                let mut index=0u32;
+                loop {
+                    let mut profile:Handle=ptr::null_mut();
+                    let status=enum_profiles(session,index,&mut profile);
+                    if status==END_ENUMERATION { break; }
+                    if status!=0 { return Err(format!("DRS_EnumProfiles failed at index {index}: {status}")); }
+                    index+=1;
+                    let (name,count)=match self.profile_info(session,profile) {
+                        Ok(info)=>info,
+                        Err(_)=>{ errors+=1; continue; }
+                    };
+                    if count==0 { continue; }
+                    let mut apps:Vec<DrsApplication>=vec![std::mem::zeroed();count as usize];
+                    for item in apps.iter_mut() { item.version=(std::mem::size_of::<DrsApplication>() as u32)|(4<<16); }
+                    let mut returned=count;
+                    let status=enum_apps(session,profile,0,&mut returned,apps.as_mut_ptr());
+                    if status!=0 { errors+=1; continue; }
+                    for item in apps.iter().take(returned as usize) {
+                        let stored=decode_wide_field(std::ptr::addr_of!(item.app_name));
+                        if !crate::drs_plan::names_executable(&stored,exe) { continue; }
+                        associations.push(crate::drs_plan::Association {
+                            profile:name.clone(),
+                            app_name:stored,
+                            launcher:decode_wide_field(std::ptr::addr_of!(item.launcher)),
+                            file_in_folder:decode_wide_field(std::ptr::addr_of!(item.file_in_folder)),
+                            command_line:decode_wide_field(std::ptr::addr_of!(item.command_line)),
+                        });
+                        handles.push((name.clone(),profile));
+                    }
+                }
+                out.push(format!("Profiles enumerated: {index} (unreadable: {errors})"));
+                out.push(format!("Records naming {exe}: {}",associations.len()));
+                for item in &associations {
+                    out.push(format!("  profile='{}' app='{}' launcher='{}' fileInFolder='{}' commandLine='{}'",
+                        item.profile,item.app_name,item.launcher,item.file_in_folder,item.command_line));
+                }
+                let owners=crate::drs_plan::owning_profiles(&associations);
+                if owners.len()>1 {
+                    out.push(format!("CONFLICT: {} profiles register this executable: {}",owners.len(),owners.join(", ")));
+                }
+                for owner_name in owners {
+                    if let Some((_,profile))=handles.iter().find(|(name,_)|name==owner_name) {
+                        self.describe_settings(session,*profile,&format!("Owner '{owner_name}'"),out);
+                    }
+                }
+                Ok(())
+            })
+        }
+
+        unsafe fn describe_settings(&self, session:Handle, profile:Handle, title:&str, out:&mut Vec<String>) {
+            let name=self.profile_name(session,profile).unwrap_or_else(|s|format!("unavailable (NVAPI {s})"));
+            out.push(format!("{title}: {name}"));
+            // The requested value is irrelevant here; only ids and labels are used.
+            for (id,_,label) in crate::drs_plan::targets(0) {
+                let mut setting:DrsSetting=std::mem::zeroed();
+                setting.version=(std::mem::size_of::<DrsSetting>() as u32)|(1<<16);
+                let status=(self.get_setting)(session,profile,id,&mut setting);
+                if status!=0 {
+                    out.push(format!("  {label} [0x{id:08X}]: unavailable (NVAPI {status})"));
+                    continue;
+                }
+                let value=std::ptr::addr_of!(setting.current).read_unaligned().dword;
+                let location=std::ptr::addr_of!(setting.setting_location).read_unaligned();
+                let predefined=std::ptr::addr_of!(setting.is_current_predefined).read_unaligned();
+                out.push(format!("  {label} [0x{id:08X}]: 0x{value:08X} ({}, predefined={predefined})",crate::drs_plan::location_name(location)));
+            }
+        }
+
         pub fn restore(&self, path: &Path) -> Result<(), String> {
             if !path.is_file() { return Err(format!("Backup file not found: {}", path.display())); }
             let wide = Self::wide_path(path)?;
@@ -543,6 +677,7 @@ mod nvapi {
 
     pub fn backup(path: &Path) -> Result<(), String> { unsafe { Api::open()?.backup(path) } }
     pub fn inspect_valorant() -> Result<(), String> { unsafe { Api::open()?.inspect_valorant_profile() } }
+    pub fn diagnose(out:&mut Vec<String>) -> Result<(), String> { unsafe { Api::open()?.diagnose(out) } }
     pub fn restore(path: &Path) -> Result<(), String> {
         let active = crate::launcher::active_blocking_processes()?;
         if !active.is_empty() {
@@ -571,6 +706,7 @@ mod nvapi {
     pub fn status() -> Result<(), String> { Err("NVAPI DRS is supported only on Windows.".into()) }
     pub fn backup(_: &Path) -> Result<(), String> { status() }
     pub fn inspect_valorant() -> Result<(), String> { status() }
+    pub fn diagnose(_: &mut Vec<String>) -> Result<(), String> { status() }
     pub fn restore(_: &Path) -> Result<(), String> { status() }
     pub fn apply_preset(_:u32) -> Result<PathBuf,String> { status()?; unreachable!() }
 }
@@ -581,6 +717,60 @@ fn default_backup() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("Documents").join("PotatoGraphics").join("nvidia-driver-backup.nvdrs")
 }
+/// Size and modification time only; the database files are never opened.
+fn drs_database_metadata(out: &mut Vec<String>) {
+    let Some(root) = std::env::var_os("PROGRAMDATA") else {
+        out.push("DRS database files: PROGRAMDATA is not set".into());
+        return;
+    };
+    let directory = PathBuf::from(root).join("NVIDIA Corporation").join("Drs");
+    for name in ["nvdrsdb0.bin", "nvdrsdb1.bin", "nvdrssel.bin"] {
+        match std::fs::metadata(directory.join(name)) {
+            Ok(meta) => {
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_millis());
+                out.push(format!("DRS file {name}: size={} modified_unix_ms={modified}", meta.len()));
+            }
+            Err(error) => out.push(format!("DRS file {name}: unavailable ({error})")),
+        }
+    }
+}
+
+/// Write a comparable, read-only DRS snapshot to Documents/PotatoGraphics/diagnostics.
+fn diagnose(label: &str) -> Result<(), String> {
+    let label = drs_plan::sanitize_label(label);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?;
+    let mut out = vec![
+        format!("Potato Graphics {VERSION} read-only DRS diagnostic"),
+        format!("Label: {label}"),
+        format!("Local time: {}", logging::timestamp()),
+        format!("Unix time ms: {}", now.as_millis()),
+    ];
+    match launcher::active_blocking_processes() {
+        Ok(active) if active.is_empty() => out.push("Riot/VALORANT processes: none".into()),
+        Ok(active) => out.push(format!("Riot/VALORANT processes: {}", active.join(", "))),
+        Err(error) => out.push(format!("Riot/VALORANT processes: unknown ({error})")),
+    }
+    drs_database_metadata(&mut out);
+    let result = nvapi::diagnose(&mut out);
+    if let Err(error) = &result {
+        out.push(format!("ERROR: {error}"));
+    }
+    let text = out.join("\n");
+    println!("{text}");
+    let directory = default_backup().with_file_name("diagnostics");
+    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    let path = directory.join(format!("drs-{}-{label}.txt", now.as_millis()));
+    std::fs::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))?;
+    println!("Diagnostic report: {}", path.display());
+    result
+}
+
 fn pause() {
     print!("\nPress Enter to return...");
     let _ = io::stdout().flush();
@@ -638,6 +828,7 @@ fn menu() {
         println!("[6] Launch Riot Client (wait for VALORANT, then exit)");
         println!("[7] Apply preset + wait for VALORANT (auto-exit)");
         println!("[8] About");
+        println!("[9] Save DRS diagnostic report (read-only)");
         println!("[0] Exit");
         print!("Select: ");
         let _ = io::stdout().flush();
@@ -743,6 +934,7 @@ fn menu() {
                 println!("No third-party Rust crates. Backup/restore requires a supported NVIDIA driver.");
                 pause();
             }
+            "9" => { show_result(diagnose("menu")); pause(); }
             "0" | "q" | "Q" => { println!("Goodbye!"); break; }
             _ => { println!("Invalid option."); pause(); }
         }
@@ -769,7 +961,7 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::SUCCESS
         }
         Some("help" | "--help" | "-h") => {
-            println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|launch|backup|restore|preset low|medium|high]");
+            println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|diagnose [label]|launch|backup|restore|preset low|medium|high]");
             std::process::ExitCode::SUCCESS
         }
         Some("version" | "--version") => {
@@ -778,6 +970,7 @@ fn main() -> std::process::ExitCode {
         }
         Some("status") => cli_result(nvapi::status()),
         Some("inspect") => cli_result(nvapi::inspect_valorant()),
+        Some("diagnose") => cli_result(diagnose(&args.next().unwrap_or_default())),
         Some("launch") => cli_result(launcher::launch_client_and_wait_for_game()),
         Some("backup") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
