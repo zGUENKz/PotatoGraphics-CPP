@@ -423,6 +423,21 @@ mod nvapi {
     pub fn apply_preset(_:u32) -> Result<PathBuf,String> { status()?; unreachable!() }
 }
 
+/// Launch VALORANT normally, then take a delayed read-only DRS snapshot.
+/// The delay mirrors the observed ~25-second interval between process launch
+/// and HiddenDisplay's Direct3D-device log; it does not claim to detect that device.
+fn launch_and_audit_after_start() -> Result<(), String> {
+    launcher::launch_client_and_wait_for_game()?;
+    const AUDIT_DELAY: std::time::Duration = std::time::Duration::from_secs(25);
+    println!("\nVALORANT process detected. Waiting 25 seconds before read-only NVIDIA DRS audit...");
+    std::thread::sleep(AUDIT_DELAY);
+    if !launcher::game_is_running()? {
+        return Err("VALORANT exited before the delayed DRS audit. No settings were changed.".into());
+    }
+    println!("\n=== POST-LAUNCH NVIDIA DRS SNAPSHOT (READ-ONLY) ===");
+    nvapi::inspect_valorant()
+}
+
 fn default_backup() -> PathBuf {
     let base = std::env::var_os("USERPROFILE").map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
@@ -457,6 +472,7 @@ fn menu() {
         println!("[6] Launch Riot Client (wait for VALORANT, then exit)");
         println!("[7] Apply preset + wait for VALORANT (auto-exit)");
         println!("[8] About");
+        println!("[9] Launch VALORANT + delayed DRS audit (read-only)");
         println!("[0] Exit");
         print!("Select: ");
         let _ = io::stdout().flush();
@@ -540,6 +556,13 @@ fn menu() {
                 } else { println!("Cancelled; no changes made."); }
                 pause();
             }
+            "9" => {
+                match launch_and_audit_after_start() {
+                    Ok(()) => println!("Post-launch DRS audit completed. Potato Graphics can now exit."),
+                    Err(e) => println!("AUDIT ERROR: {e}"),
+                }
+                pause();
+            }
             "8" => {
                 println!("Potato Graphics {VERSION}");
                 println!("Lightweight Rust CLI using NVIDIA's NVAPI DRS interface.");
@@ -555,11 +578,12 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         None => menu(),
-        Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|launch|backup|restore|preset low|medium|high|valocraft]"),
+        Some("help" | "--help" | "-h") => println!("Potato Graphics {VERSION}\nUsage: potato-graphics.exe [help|version|status|inspect|launch|launch-audit|backup|restore|preset low|medium|high|valocraft]"),
         Some("version" | "--version") => println!("{VERSION}"),
         Some("status") => show_result(nvapi::status()),
         Some("inspect") => show_result(nvapi::inspect_valorant()),
         Some("launch") => show_result(launcher::launch_client_and_wait_for_game()),
+        Some("launch-audit") => show_result(launch_and_audit_after_start()),
         Some("backup") => {
             let path = args.next().map(PathBuf::from).unwrap_or_else(default_backup);
             show_result(nvapi::backup(&path));
