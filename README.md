@@ -75,3 +75,7 @@ cargo build --release --target x86_64-pc-windows-msvc
 ```
 
 GitHub Actions builds and publishes the standalone Windows x64 executable to Releases.
+
+## Direct3D device detector (not yet in the menu)
+
+`src/detector/` is a read-only ETW monitor for the VALORANT process and its graphics device events. It needs an administrator terminal and has not been tested with VALORANT. Try it with `cargo run --release --example detect`. See [docs/DIRECT3D_DETECTOR.md](docs/DIRECT3D_DETECTOR.md).
